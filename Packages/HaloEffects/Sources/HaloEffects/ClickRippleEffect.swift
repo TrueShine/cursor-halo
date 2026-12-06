@@ -2,6 +2,18 @@ import AppKit
 import QuartzCore
 
 @MainActor public final class ClickRippleEffect: CursorEffect {
+    public enum Direction: Sendable {
+        case outward, inward
+
+        public init?(button: CursorButton, reversed: Bool) {
+            switch button {
+            case .left: self = reversed ? .inward : .outward
+            case .right: self = reversed ? .outward : .inward
+            case .other: return nil
+            }
+        }
+    }
+
     public var settings: ClickRippleSettings
     public private(set) var isEnabled: Bool
 
@@ -31,15 +43,14 @@ import QuartzCore
     }
 
     public func handleClick(button: CursorButton, point: CGPoint) {
-        guard isEnabled, point.isFinite, surface.layer.superlayer != nil else { return }
+        guard isEnabled, point.isFinite, surface.layer.superlayer != nil,
+              let direction = Direction(button: button, reversed: settings.reversesDirections) else { return }
+        let isLeft = button == .left
         let color: CGColor
-        switch button {
-        case .left:
+        if isLeft {
             color = HexColor.parse(settings.leftColorHex) ?? CGColor(srgbRed: 10/255, green: 132/255, blue: 1, alpha: 1)
-        case .right:
+        } else {
             color = HexColor.parse(settings.rightColorHex) ?? CGColor(srgbRed: 1, green: 159/255, blue: 10/255, alpha: 1)
-        case .other:
-            return
         }
 
         let diameter = clamped(settings.maximumDiameter, to: 1...2000, fallback: 120)
@@ -58,11 +69,11 @@ import QuartzCore
         ring.strokeColor = color
         ring.opacity = 0
 
-        let expand = CABasicAnimation(keyPath: "transform.scale")
-        expand.fromValue = 0.18
-        expand.toValue = 1
-        expand.duration = duration
-        expand.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = direction == .outward ? 0.18 : 1
+        scale.toValue = direction == .outward ? 1 : 0.18
+        scale.duration = duration
+        scale.timingFunction = CAMediaTimingFunction(name: .easeOut)
 
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = opacity
@@ -70,11 +81,11 @@ import QuartzCore
         fade.duration = duration
 
         let group = CAAnimationGroup()
-        group.animations = [expand, fade]
+        group.animations = [scale, fade]
         group.duration = duration
         if settings.rainbow {
             let hues = CAKeyframeAnimation(keyPath: "strokeColor")
-            let offset = button == .left ? 0.6 : 0.1
+            let offset = isLeft ? 0.6 : 0.1
             hues.values = (0...6).map { rainbowColor(phase: offset + Double($0) / 6) }
             hues.duration = duration
             group.animations?.append(hues)

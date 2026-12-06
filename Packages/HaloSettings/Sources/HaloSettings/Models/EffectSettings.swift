@@ -124,6 +124,7 @@ public struct ClickRippleSettings: Codable, Equatable, Hashable, Sendable {
     public var leftClickColor: HexColor
     public var rightClickColor: HexColor
     public var isRainbow: Bool
+    public var reversesDirections: Bool
     public var maxDiameter: Double
     public var durationSeconds: Double
     public var lineWidth: Double
@@ -139,12 +140,14 @@ public struct ClickRippleSettings: Codable, Equatable, Hashable, Sendable {
         maxDiameter: Double = 120.0,
         durationSeconds: Double = 0.5,
         lineWidth: Double = 4.0,
-        opacity: Double = 0.80
+        opacity: Double = 0.80,
+        reversesDirections: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.leftClickColor = leftClickColor
         self.rightClickColor = rightClickColor
         self.isRainbow = isRainbow
+        self.reversesDirections = reversesDirections
         self.maxDiameter = maxDiameter
         self.durationSeconds = durationSeconds
         self.lineWidth = lineWidth
@@ -152,7 +155,7 @@ public struct ClickRippleSettings: Codable, Equatable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case isEnabled, leftClickColor, rightClickColor, isRainbow
+        case isEnabled, leftClickColor, rightClickColor, isRainbow, reversesDirections
         case maxDiameter, durationSeconds, lineWidth, opacity
     }
 
@@ -171,6 +174,9 @@ public struct ClickRippleSettings: Codable, Equatable, Hashable, Sendable {
             default: defaults.rightClickColor
         )
         self.isRainbow = container.decodeLossy(Bool.self, forKey: .isRainbow, default: defaults.isRainbow)
+        self.reversesDirections = container.decodeLossy(
+            Bool.self, forKey: .reversesDirections, default: defaults.reversesDirections
+        )
         self.maxDiameter = container.decodeLossy(Double.self, forKey: .maxDiameter, default: defaults.maxDiameter)
         self.durationSeconds = container.decodeLossy(
             Double.self,
@@ -190,7 +196,8 @@ public struct ClickRippleSettings: Codable, Equatable, Hashable, Sendable {
             maxDiameter: clampDouble(maxDiameter, to: Self.maxDiameterRange),
             durationSeconds: clampDouble(durationSeconds, to: Self.durationRange),
             lineWidth: clampDouble(lineWidth, to: Self.lineWidthRange),
-            opacity: clampDouble(opacity, to: Self.opacityRange)
+            opacity: clampDouble(opacity, to: Self.opacityRange),
+            reversesDirections: reversesDirections
         )
     }
 }

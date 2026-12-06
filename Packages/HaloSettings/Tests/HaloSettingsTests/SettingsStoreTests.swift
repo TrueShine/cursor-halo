@@ -11,6 +11,48 @@ struct SettingsStoreTests {
         return (defaults, suiteName)
     }
 
+    @Test func clickDirectionPersistsAcrossReloadImportPresetsAndReset() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        try store.update { $0.effects.clickRipple.reversesDirections = true }
+        let preset = try store.saveUserPreset(name: "Reverse click directions")
+        let exported = try store.exportJSONData()
+
+        let reopened = SettingsStore(userDefaults: defaults)
+        #expect(reopened.settings.effects.clickRipple.reversesDirections)
+        #expect(reopened.activePreset?.effects.clickRipple.reversesDirections == true)
+        try reopened.applyPreset(.recording)
+        #expect(!reopened.settings.effects.clickRipple.reversesDirections)
+        try reopened.applyPreset(id: preset.id)
+        #expect(reopened.settings.effects.clickRipple.reversesDirections)
+        try reopened.resetToDefaults()
+        #expect(!reopened.settings.effects.clickRipple.reversesDirections)
+        try reopened.importJSONData(exported)
+        #expect(SettingsStore(userDefaults: defaults).settings.effects.clickRipple.reversesDirections)
+    }
+
+    @Test func legacyClickDirectionDefaultsForImportedSettingsAndPresets() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        let legacy = Data("""
+            {"schemaVersion":1,"settings":{
+                "effects":{"clickRipple":{"maxDiameter":175,"isEnabled":false}},
+                "presets":[{"id":"custom","name":"Legacy","effects":{"clickRipple":{"maxDiameter":220}}}]
+            }}
+            """.utf8)
+        try store.update { $0.effects.clickRipple.reversesDirections = true }
+        try store.importJSONData(legacy)
+        let reopened = SettingsStore(userDefaults: defaults)
+        #expect(!reopened.settings.effects.clickRipple.reversesDirections)
+        #expect(!reopened.settings.effects.clickRipple.isEnabled)
+        #expect(reopened.settings.effects.clickRipple.maxDiameter == 175)
+        try reopened.applyPreset(id: "custom")
+        #expect(!reopened.settings.effects.clickRipple.reversesDirections)
+        #expect(reopened.settings.effects.clickRipple.maxDiameter == 220)
+    }
+
     private final class DefaultsObserver: NSObject {
         let onChange: () -> Void
 
