@@ -2,7 +2,7 @@
 
 **English** · [한국어](README.ko.md)
 
-[![Latest release](https://img.shields.io/github/v/release/TrueShine/cursor-halo)](https://github.com/TrueShine/cursor-halo/releases) [![CI status](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml) ![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-blue?logo=apple)
+[![Latest macOS release for macOS 14 or later](https://img.shields.io/github/v/release/TrueShine/cursor-halo?filter=v%2A&label=macOS%2014%2B&logo=apple&color=blue)](https://github.com/TrueShine/cursor-halo/releases/latest) [![Windows v0.1.0 for Windows 11 x64](https://img.shields.io/badge/Windows%2011%20x64-v0.1.0-blue)](https://github.com/TrueShine/cursor-halo/releases/tag/windows-v0.1.0) [![CI status](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml)
 
 Cursor highlighting, click ripples, a spotlight, and cursor trails. Cursor Halo runs as a menu bar app on macOS and, from Windows 0.1.0, as a system tray app on Windows 11 x64.
 
