@@ -15,12 +15,26 @@ internal static class NativeMethods
     internal const int WmNcHitTest = 0x0084;
     internal const int WmMouseActivate = 0x0021;
     internal const int WmHotkey = 0x0312;
+    internal const int WhGetMessage = 3;
+    internal const int HcAction = 0;
+    internal const int PmRemove = 1;
     internal static readonly nint Topmost = new(-1);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct PixelPoint
     {
         public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct QueuedMessage
+    {
+        public nint Window;
+        public uint Id;
+        public nint WParam, LParam;
+        public uint Time;
+        public PixelPoint Cursor;
+        public uint Private;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -69,6 +83,23 @@ internal static class NativeMethods
     }
 
     internal delegate bool MonitorCallback(nint monitor, nint dc, ref PixelRect bounds, nint data);
+    internal delegate nint MessageHook(int code, nint wParam, nint lParam);
+
+    [DllImport("kernel32.dll")]
+    internal static extern uint GetCurrentThreadId();
+
+    [DllImport("kernel32.dll")]
+    internal static extern ulong GetTickCount64();
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", ExactSpelling = true, SetLastError = true)]
+    internal static extern nint SetWindowsHookEx(int kind, MessageHook callback, nint module, uint threadId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool UnhookWindowsHookEx(nint hook);
+
+    [DllImport("user32.dll")]
+    internal static extern nint CallNextHookEx(nint hook, int code, nint wParam, nint lParam);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

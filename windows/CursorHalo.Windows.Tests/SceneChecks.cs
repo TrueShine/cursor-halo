@@ -10,6 +10,7 @@ internal static class SceneChecks
     {
         SmokeChecks.Run();
         MixedDpiBoundary();
+        DelayedClicks();
         TrailSampling();
         TrailJoin();
         AnimationLifecycle();
@@ -70,6 +71,56 @@ internal static class SceneChecks
         scene.Sample(new Point(50, 16), 2.2);
         scene.Advance(2.2);
         Check(scene.Trail.Count == 2, "Sparkles should respect their configured birth rate.");
+    }
+
+    private static void DelayedClicks()
+    {
+        var left = new DisplayInfo("left", "Left", new PixelRect { Left = -320, Top = -120, Right = 0, Bottom = 180 });
+        var right = new DisplayInfo("right", "Right", new PixelRect { Left = 0, Top = 0, Right = 320, Bottom = 240 });
+        (DisplayInfo Display, double Scale)[] screens = [(left, 1.5), (right, 1)];
+        var scene = new EffectScene();
+        var selected = new EffectScene();
+        var effects = new EffectSettings { Trail = new(Enabled: true) };
+        scene.Configure(effects, true, 0);
+        selected.Configure(effects, true, 0);
+        const ulong start = (1UL << 32) - 60;
+        const ulong dispatch = start + 170;
+
+        void Deliver(int handle, int x, uint time, ushort flags)
+        {
+            var queued = new QueuedMessage
+            {
+                Id = WmInput, LParam = handle, Time = unchecked((uint)(start + time)),
+                Cursor = new PixelPoint { X = x, Y = 60 }
+            };
+            Check(!DesktopInput.TakeQueuedInput(ref queued, handle + 100, out _),
+                "A different raw input handle must not borrow the queued position.");
+            Check(DesktopInput.TakeQueuedInput(ref queued, handle, out var message) &&
+                !DesktopInput.TakeQueuedInput(ref queued, handle, out _), "A raw input message should be consumed once.");
+            var sample = DesktopMouseSample.FromRawInput(message, flags);
+            double eventTime = sample.TimeSince(start, dispatch);
+            DesktopEffects.RouteSample(scene, screens, sample.Position, eventTime, sample.Buttons);
+            DesktopEffects.RouteSample(selected, screens.AsSpan(0, 1), sample.Position, eventTime, sample.Buttons);
+        }
+
+        Deliver(1, -80, 16, 0);
+        Deliver(2, -52, 28, 0);
+        Deliver(3, -24, 40, 0x0001);
+        Deliver(4, 0, 60, 0x0004);
+        Deliver(5, 40, 80, 0x000A);
+        scene.Advance(.17);
+        Check(scene.Cursor == new EffectPoint(new Point(40, 60), 1) &&
+            scene.Ripples is [var leftRipple, var rightRipple] &&
+            leftRipple == new Ripple(new EffectPoint(new Point(-24, 60), 1.5), ClickButtons.Left, .04) &&
+            rightRipple == new Ripple(new EffectPoint(new Point(0, 60), 1), ClickButtons.Right, .06),
+            "Each delayed button-down should keep its own position, monitor DPI and wrapped event time.");
+        Check(scene.Trail.Count == 4 && scene.Trail[2].Start?.Scale == 1.5 &&
+            scene.Trail[2].End == new EffectPoint(new Point(0, 60), 1) &&
+            scene.Trail[3].End.Position == new Point(40, 60),
+            "Queued pointer motion should preserve normal trail sampling across the DPI boundary.");
+        Check(selected.Cursor is null && selected.Ripples is [var selectedRipple] &&
+            selectedRipple.Point.Position == new Point(-24, 60) && selectedRipple.Button == ClickButtons.Left,
+            "Moving onto an excluded monitor should leave the earlier click on the selected display.");
     }
 
     private static void AnimationLifecycle()

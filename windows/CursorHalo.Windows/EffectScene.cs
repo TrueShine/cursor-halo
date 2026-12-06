@@ -62,11 +62,11 @@ internal sealed class EffectScene
         return changed || (moved && SpotlightOpacity(now) > 0);
     }
 
-    internal void ClearPointer()
+    internal void ClearPointer(bool clearRipples = true)
     {
         Cursor = null;
         ClearTrail();
-        ripples.Clear();
+        if (clearRipples) ripples.Clear();
     }
 
     internal void Advance(double now)

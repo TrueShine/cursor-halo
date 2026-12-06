@@ -13,8 +13,10 @@ internal sealed class DesktopEffects : IDisposable
     private readonly DesktopInput input;
     private readonly Dispatcher dispatcher;
     private readonly DispatcherTimer timer;
+    private readonly ulong clockStart = NativeMethods.GetTickCount64();
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly EffectScene scene = new();
+    private (DisplayInfo Display, double Scale)[] inputDisplays = [];
     private DispatcherOperation? rebuild;
     private AppSettings settings = new();
     private double frameAt = double.PositiveInfinity;
@@ -42,22 +44,25 @@ internal sealed class DesktopEffects : IDisposable
             Render(Now);
     }
 
-    private void Feed(Point point, ClickButtons buttons)
+    private void Feed(DesktopMouseSample sample)
     {
         double now = Now;
-        foreach (var overlay in overlays)
-        {
-            if (!overlay.Display.Contains(point)) continue;
-            if (scene.Sample(point, now, overlay.PixelScale, buttons))
-                Schedule(now + FrameInterval, now);
-            Schedule(scene.NextFrameAt(now), now);
-            return;
-        }
-        if (scene.Cursor is not null)
-        {
-            scene.ClearPointer();
+        double sampleTime = Math.Min(now, sample.TimeSince(clockStart, NativeMethods.GetTickCount64()));
+        if (RouteSample(scene, inputDisplays, sample.Position, sampleTime, sample.Buttons))
             Schedule(now + FrameInterval, now);
-        }
+        Schedule(scene.NextFrameAt(now), now);
+    }
+
+    internal static bool RouteSample(EffectScene scene, ReadOnlySpan<(DisplayInfo Display, double Scale)> displays,
+        Point point, double sampleTime, ClickButtons buttons)
+    {
+        foreach (var (display, scale) in displays)
+            if (display.Contains(point))
+                return scene.Sample(point, sampleTime, scale, buttons);
+        if (scene.Cursor is null) return false;
+        // Existing ripples still belong to the display where their button event occurred.
+        scene.ClearPointer(clearRipples: false);
+        return true;
     }
 
     private void QueueRebuild()
@@ -70,8 +75,9 @@ internal sealed class DesktopEffects : IDisposable
             foreach (var display in DesktopOverlay.GetDisplays())
                 if (settings.DisplayDevice is null || display.DeviceName == settings.DisplayDevice)
                     overlays.Add(new DesktopOverlay(display, QueueRebuild));
+            inputDisplays = overlays.ConvertAll(overlay => (overlay.Display, overlay.PixelScale)).ToArray();
             if (DesktopInput.CursorPosition() is Point point)
-                Feed(point, ClickButtons.None);
+                RouteSample(scene, inputDisplays, point, Now, ClickButtons.None);
             Render(Now);
         }, DispatcherPriority.Normal);
     }
