@@ -25,6 +25,8 @@ internal sealed partial class SettingsWindow : Window
     private AppSettings draft;
     private bool refreshing;
 
+    internal Func<AppSettings>? ReadAppliedSettings { get; init; }
+
     internal SettingsWindow(AppSettings applied, IReadOnlyList<DisplayInfo> displays,
         Func<AppSettings, string?> apply, string? startupWarning)
     {
@@ -345,7 +347,7 @@ internal sealed partial class SettingsWindow : Window
             return;
         try
         {
-            SettingsStore.Write(dialog.FileName, applied);
+            SettingsStore.Write(dialog.FileName, ReadAppliedSettings?.Invoke() ?? applied);
             ShowStatus("Saved settings exported.");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -374,8 +376,9 @@ internal sealed partial class SettingsWindow : Window
             return;
         }
 
-        applied = draft;
+        applied = draft = ReadAppliedSettings?.Invoke() ?? draft;
         warning.Visibility = Visibility.Collapsed;
+        RefreshInputs();
         UpdateDraft();
         ShowStatus("Settings applied and saved.");
     }

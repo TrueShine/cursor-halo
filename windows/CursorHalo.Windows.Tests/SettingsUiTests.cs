@@ -17,9 +17,49 @@ internal static class SettingsUiTests
     internal static void Run()
     {
         DraftRequiresApply();
+        ApplyPreservesUneditedChanges();
         MinimumSizeLayout();
         RenderEffectPreviews();
         Console.WriteLine("Settings UI tested offscreen at 100% and 150% scale.");
+    }
+
+    private static void ApplyPreservesUneditedChanges()
+    {
+        var opened = new AppSettings();
+        var latest = opened;
+        var window = new SettingsWindow(opened, [], draft =>
+        {
+            latest = SettingsEdits.Merge(opened, draft, latest);
+            opened = latest;
+            return null;
+        }, null) { ReadAppliedSettings = () => latest };
+        try
+        {
+            var diameter = Find<Slider>(window, "HighlightDiameter");
+            diameter.Value = 91;
+            latest = latest with
+            {
+                Enabled = false,
+                Effects = latest.Effects with
+                {
+                    Highlight = latest.Effects.Highlight with { Enabled = false, Diameter = 62 },
+                    Trail = latest.Effects.Trail with { Enabled = true }
+                },
+                Shortcuts = new(latest.Shortcuts) { [ShortcutAction.ToggleTrail] = null }
+            };
+            window.ApplyDraft();
+            Check(!latest.Enabled && !latest.Effects.Highlight.Enabled && latest.Effects.Highlight.Diameter == 91 &&
+                latest.Effects.Trail.Enabled && latest.Shortcuts[ShortcutAction.ToggleTrail] is null &&
+                Find<CheckBox>(window, "EffectsEnabled").IsChecked == false &&
+                !Find<Button>(window, "ApplySettings").IsEnabled,
+                "Applying an edited field should preserve external settings and refresh the clean draft.");
+            diameter.Value = 110;
+            latest = latest with { Enabled = true };
+            window.ApplyDraft();
+            Check(latest.Enabled && latest.Effects.Highlight.Diameter == 110,
+                "A second Apply should compare its edits with the newly applied settings.");
+        }
+        finally { window.Close(); }
     }
 
     private static void DraftRequiresApply()

@@ -24,6 +24,32 @@ internal static class TrayApplication
         var spotlight = new Forms.ToolStripMenuItem("Spotlight");
         var trail = new Forms.ToolStripMenuItem("Trail");
         var presets = new Forms.ToolStripMenuItem("Presets");
+        SettingsWindow? settingsWindow = null;
+
+        void OpenSettings()
+        {
+            if (settingsWindow is { } open)
+            {
+                if (open.WindowState == WindowState.Minimized) open.WindowState = WindowState.Normal;
+                open.Activate();
+                return;
+            }
+
+            var opened = settings.Current;
+            string? SaveDraft(AppSettings draft)
+            {
+                string? error = settings.Apply(SettingsEdits.Merge(opened, draft, settings.Current));
+                if (error is null) opened = settings.Current;
+                return error;
+            }
+            settingsWindow = new SettingsWindow(opened, DesktopOverlay.GetDisplays(), SaveDraft, settings.StartupWarning)
+            {
+                ReadAppliedSettings = () => settings.Current
+            };
+            settingsWindow.Closed += (_, _) => settingsWindow = null;
+            settingsWindow.Show();
+            settingsWindow.Activate();
+        }
 
         void Apply(AppSettings updated)
         {
@@ -90,8 +116,10 @@ internal static class TrayApplication
         highlight.Click += (_, _) => OnShortcut(ShortcutAction.ToggleHighlight);
         spotlight.Click += (_, _) => OnShortcut(ShortcutAction.ToggleSpotlight);
         trail.Click += (_, _) => OnShortcut(ShortcutAction.ToggleTrail);
+        menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
         menu.Items.AddRange([toggle, highlight, spotlight, trail, presets, new Forms.ToolStripSeparator()]);
         menu.Items.Add("Exit", null, (_, _) => app.Shutdown());
+        tray.DoubleClick += (_, _) => OpenSettings();
         settings.Applied += updated =>
         {
             effects.Apply(updated);

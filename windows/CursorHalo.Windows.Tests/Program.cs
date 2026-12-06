@@ -19,7 +19,8 @@ internal static class Program
             SettingsRoundTrip();
             InvalidSettings();
             SceneChecks.Run();
-            Console.WriteLine("Windows settings and effects tests passed.");
+            SettingsUiTests.Run();
+            Console.WriteLine("Windows settings, effects and UI tests passed.");
             return 0;
         }
         catch (Exception error)
