@@ -75,3 +75,30 @@ public extension SettingsStore {
         }
     }
 }
+
+public extension DisplayTargetMode {
+    /// 연결된 화면 ID(`CGDirectDisplayID`) 가운데 효과를 그릴 화면의 index.
+    /// 선택한 모니터가 하나도 연결돼 있지 않으면 효과가 말없이 사라지지 않게 전체 화면으로 되돌린다.
+    func screenIndexes(connected ids: [UInt32]) -> [Int] {
+        guard case let .selected(chosen) = self else { return Array(ids.indices) }
+        let picked = ids.indices.filter { chosen.contains(ids[$0]) }
+        return picked.isEmpty ? Array(ids.indices) : picked
+    }
+}
+
+public extension SettingsStore {
+    /// 미래 버전 설정 보호 중에는 저장된 원본과 다른 기본값으로 화면을 덮거나 단축키를 점유하지 않는다.
+    /// (쓰기가 막혀 있어 켠 효과를 끌 수도 없기 때문.) 메뉴에 경고만 띄운다.
+    var isSuspended: Bool { isWriteBlockedForFutureVersion }
+    var shouldShowEffects: Bool { !isSuspended && settings.showsEffects }
+    var requestedHotkeys: HotkeyBindings { isSuspended ? HotkeyBindings() : settings.hotkeys }
+}
+
+public extension HotkeyManager {
+    /// 요청한 바인딩과 실제 등록 상태가 다르면(설정이 바뀌었거나 앞서 등록이 실패했으면) 다시 맞춘다.
+    /// 다른 앱이 키를 놓아 주면 다음 호출에서 실패했던 단축키가 등록된다. 반환값은 지금도 실패 중인 항목.
+    @discardableResult
+    func sync(_ requested: HotkeyBindings) -> [HotkeyAction: HotkeyError] {
+        registeredBindings == requested ? [:] : apply(bindings: requested)
+    }
+}

@@ -35,8 +35,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var windows: [OverlayWindow] = []
     var effects: OverlayEffects?
     var monitors: [Any] = []
-    var appliedHotkeys: HotkeyBindings?
     var hotkeyErrors: [HotkeyAction: HotkeyError] = [:]
+    var shownTarget: DisplayTargetMode?
+    /// 표시 프레임마다 최신 이동 한 건만 반영한다. 움직임이 멈추면 다음 틱에 스스로 멈춰 정지 CPU 0.
+    var frameLink: CADisplayLink?
+    var pendingMove: CGPoint?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         statusItem.button?.image = NSImage(systemSymbolName: "circle.circle", accessibilityDescription: "Cursor Halo")
@@ -59,15 +62,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 스토어의 현재 설정을 화면·단축키에 맞춘다. 몇 번 불려도 결과가 같다.
     func apply() {
+        hotkeyErrors = hotkeys.sync(store.requestedHotkeys)
+        guard store.shouldShowEffects else { return stop() }
         let settings = store.settings
-        if settings.hotkeys != appliedHotkeys {
-            appliedHotkeys = settings.hotkeys
-            hotkeyErrors = hotkeys.apply(bindings: settings.hotkeys)
-        }
-        if settings.showsEffects {
-            if let effects { effects.apply(settings.effects) } else { start() }
+        if monitors.isEmpty {
+            start()
+        } else if settings.displayTarget != shownTarget {
+            rebuildWindows()
         } else {
-            stop()
+            effects?.apply(settings.effects)
         }
     }
 
@@ -100,6 +103,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func stop() {
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
+        tearDownWindows()
+    }
+
+    func tearDownWindows() {
+        frameLink?.invalidate()
+        frameLink = nil
+        pendingMove = nil
         effects?.detach()
         effects = nil
         windows.forEach { $0.orderOut(nil) }
@@ -107,13 +117,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func rebuildWindows() {
-        effects?.detach()
-        windows.forEach { $0.orderOut(nil) }
-        windows = NSScreen.screens.map { OverlayWindow(screen: $0) }
+        tearDownWindows()
+        let target = store.settings.displayTarget
+        let screens = NSScreen.screens
+        let ids = screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0 }
+        windows = target.screenIndexes(connected: ids).map { OverlayWindow(screen: screens[$0]) }
+        shownTarget = target
         effects = OverlayEffects(frames: windows.map(\.frame), layers: windows.map { $0.contentView!.layer! },
                                  settings: store.settings.effects)
         windows.forEach { $0.orderFrontRegardless() }
+        if let view = windows.first?.contentView {
+            let link = view.displayLink(target: self, selector: #selector(frameTick(_:)))
+            link.isPaused = true
+            link.add(to: .main, forMode: .common)
+            frameLink = link
+        }
         handle(nil)
+    }
+
+    @objc func frameTick(_ link: CADisplayLink) {
+        guard let p = pendingMove else { link.isPaused = true; return }
+        pendingMove = nil
+        effects?.move(to: p, time: CACurrentMediaTime())
     }
 
     /// 위치는 이벤트 자체에서 읽는다 (콜백 시점의 커서 위치가 아니라 클릭이 일어난 곳).
@@ -122,17 +147,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let effects else { return }
         let global = event.map { e in e.window.map { $0.convertPoint(toScreen: e.locationInWindow) } ?? e.locationInWindow }
             ?? NSEvent.mouseLocation
-        effects.move(to: global, time: CACurrentMediaTime())
+        let button: CursorButton?
         switch event?.type {
-        case .leftMouseDown?: effects.click(.left, at: global)
-        case .rightMouseDown?: effects.click(.right, at: global)
-        default: break
+        case .leftMouseDown?: button = .left
+        case .rightMouseDown?: button = .right
+        case nil: button = nil
+        default:
+            // 이동은 다음 표시 프레임에 최신 것 하나만. 프레임 링크가 없으면 바로 반영.
+            guard let frameLink else { return effects.move(to: global, time: CACurrentMediaTime()) }
+            pendingMove = global
+            frameLink.isPaused = false
+            return
         }
+        // 클릭(과 시작·메뉴 닫힘 같은 위치 맞춤)은 기다리지 않고 바로 반영한다.
+        pendingMove = nil
+        effects.move(to: global, time: CACurrentMediaTime())
+        if let button { effects.click(button, at: global) }
     }
 
     // MARK: 메뉴 — 열 때마다 스토어에서 다시 그린다.
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        // 메뉴를 열 때마다 실패한 단축키를 다시 등록해 본다 (다른 앱이 키를 놓았을 수 있다).
+        hotkeyErrors = hotkeys.sync(store.requestedHotkeys)
         let s = store.settings
         let blocked = store.isWriteBlockedForFutureVersion
         menu.removeAllItems()
