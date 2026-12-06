@@ -84,9 +84,6 @@ try {
         $runtimes
     ) | Tee-Object -FilePath (Join-Path $diagnostics 'environment.txt')
 
-    $publishProperties = @('-p:SelfContained=true', '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', "-p:Version=$Version")
-    dotnet restore $app --runtime win-x64 @publishProperties
-    dotnet build $app --configuration Release --runtime win-x64 --no-restore @publishProperties
     if ($mode -eq 'app') {
         dotnet restore $tests
         dotnet build $tests --configuration Release --no-restore
@@ -95,6 +92,11 @@ try {
     } else {
         Write-Host 'Windows app projects are absent. Testing the installer with the WPF fixture only.'
     }
+
+    # The test project's restore also writes the referenced app's assets file.
+    $publishProperties = @('-p:SelfContained=true', '-p:PublishSingleFile=false', '-p:PublishTrimmed=false', "-p:Version=$Version")
+    dotnet restore $app --runtime win-x64 @publishProperties
+    dotnet build $app --configuration Release --runtime win-x64 --no-restore @publishProperties
     dotnet publish $app --configuration Release --runtime win-x64 --no-build --no-restore `
         --output $publish @publishProperties
 } finally {
