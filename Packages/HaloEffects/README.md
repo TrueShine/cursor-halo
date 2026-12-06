@@ -45,7 +45,7 @@ final class DisplayEffects {
 }
 ```
 
-디스플레이마다 인스턴스를 생성하고, 메인 액터에서 호출합니다. 좌표는 오버레이의 왼쪽 아래에서 시작하는 논리 포인트입니다. 오버레이 레이어의 `isGeometryFlipped`가 켜져 있으면 `flipped: true`를 전달합니다. 오버레이 크기 또는 배율이 바뀌면 `attach(to:)`를 다시 호출하고, 창을 닫을 때는 `detach()`로 레이어를 제거합니다.
+디스플레이마다 인스턴스를 생성하고, 메인 액터에서 호출합니다. 좌표는 오버레이의 왼쪽 아래에서 시작하는 논리 포인트입니다. 오버레이 레이어의 `isGeometryFlipped`가 켜져 있으면 `flipped: true`를 전달합니다. 화면 포함 여부는 AppKit 규칙을 따르므로 위쪽 경계가 해당 화면에 속합니다. 레이어는 오버레이 크기를 따라가고, 배율이 바뀌면 `attach(to:)`로 새 배율을 반영합니다. 창을 닫을 때는 `detach()`로 레이어를 제거합니다.
 
 ## 공개 API
 
@@ -56,7 +56,7 @@ final class DisplayEffects {
 | `SpotlightEffect` | `SpotlightSettings`의 밝은 영역 반경, 어둡기, 부드러운 가장자리 너비, 어둠 색, 켜고 끄는 페이드 시간 |
 | `TrailEffect` | `TrailSettings`의 꼬리선 또는 반짝이 파티클, 색, 굵기나 입자 크기, 수명, 입자 발생 속도, 투명도, 무지개 색 |
 
-`CursorEffect`는 `attach(to:)`, `detach()`, `update(point:time:)`, `handleClick(button:point:)`, `clearCursor()`, `isEnabled`, `setEnabled(_:)`를 제공합니다. 하이라이트와 물결은 기본으로 켜져 있고 스포트라이트와 트레일은 기본으로 꺼져 있습니다. 렌더러의 `settings`를 바꾸면 반영됩니다. 이미 재생 중인 클릭 물결은 생성 당시 설정을 사용합니다.
+`CursorEffect`는 `attach(to:)`, `detach()`, `update(point:time:)`, `handleClick(button:point:)`, `clearCursor()`, `isEnabled`, `setEnabled(_:)`를 제공합니다. 하이라이트와 물결은 기본으로 켜져 있고 스포트라이트와 트레일은 기본으로 꺼져 있습니다. 재생 중인 물결과 트레일 자국은 생성 당시 설정으로 페이드하고, 새 자국부터 변경된 설정을 사용합니다. 트레일 스타일을 전환하면 기존 자국을 지웁니다.
 
 설정은 `Codable`이며 초와 논리 포인트를 단위로 사용합니다. 투명도와 어둡기는 0~1 사이의 값입니다. 색은 `#RRGGBB` 또는 `#RRGGBBAA` 문자열로 지정합니다. `HexColor.parse(_:)`는 `#`이 없는 표기도 허용하고 잘못된 문자열에는 `nil`을 반환합니다. 렌더러는 잘못된 색을 효과의 기본 색으로 표시합니다.
 

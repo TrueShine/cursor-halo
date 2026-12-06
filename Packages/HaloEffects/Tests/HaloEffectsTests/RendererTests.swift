@@ -1,3 +1,4 @@
+import AppKit
 import QuartzCore
 import XCTest
 @testable import HaloEffects
@@ -97,6 +98,55 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(surface.opacity, 0)
     }
 
+    @MainActor func testSpotlightResizesItsCutoutWithoutCursorEvents() async throws {
+        let host = makeHost()
+        let effect = SpotlightEffect(settings: .init(radius: 40, edgeSoftness: 0), enabled: true)
+        let point = CGPoint(x: 60, y: 60)
+        effect.attach(to: host)
+        effect.update(point: point, time: 1)
+        let surface = try XCTUnwrap(host.sublayers?.first)
+        let mask = try XCTUnwrap(surface.mask)
+        let outside = try XCTUnwrap(mask.sublayers?.first as? CAShapeLayer)
+        host.layoutIfNeeded()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        host.bounds.size = CGSize(width: 400, height: 300)
+        host.layoutIfNeeded()
+        CATransaction.commit()
+
+        XCTAssertEqual(surface.bounds.size, CGSize(width: 400, height: 300))
+        XCTAssertEqual(mask.bounds.size, surface.bounds.size)
+        XCTAssertFalse(try XCTUnwrap(outside.path).contains(point, using: .evenOdd))
+        XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 399, y: 299)), 0.6, accuracy: 0.02)
+
+        effect.setEnabled(false)
+        XCTAssertNotNil(surface.animation(forKey: "toggleFade"))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        host.bounds.size = CGSize(width: 480, height: 350)
+        host.layoutIfNeeded()
+        CATransaction.commit()
+
+        XCTAssertEqual(mask.bounds.size, CGSize(width: 480, height: 350))
+        XCTAssertTrue(try XCTUnwrap(outside.path).contains(CGPoint(x: 479, y: 349), using: .evenOdd))
+    }
+
+    @MainActor func testSpotlightRebuildsLargeGradientAtTheOverlayScale() async throws {
+        let host = makeHost()
+        host.contentsScale = 1
+        let effect = SpotlightEffect(settings: .init(radius: 600, edgeSoftness: 40), enabled: true)
+        effect.attach(to: host)
+        effect.update(point: CGPoint(x: 50, y: 50), time: 1)
+        let edge = try XCTUnwrap(host.sublayers?.first?.mask?.sublayers?.last)
+        XCTAssertEqual(try imageWidth(of: edge), 1288)
+
+        host.contentsScale = 2
+        effect.attach(to: host)
+        XCTAssertEqual(try imageWidth(of: edge), 2576)
+        XCTAssertEqual(edge.contentsScale, 2)
+    }
+
     @MainActor func testTrailDrawsBothStylesAndDoesNotBridgeAfterLeavingDisplay() async throws {
         let host = makeHost()
         let effect = TrailEffect(enabled: true)
@@ -124,6 +174,29 @@ final class RendererTests: XCTestCase {
         XCTAssertTrue(surface.sublayers?.isEmpty ?? true)
     }
 
+    @MainActor func testTrailStylePreviewKeepsSamplesAndInFlightMarksWhileEditingWidth() async throws {
+        let host = makeHost()
+        let effect = TrailEffect(enabled: true)
+        effect.attach(to: host)
+        let surface = try XCTUnwrap(host.sublayers?.first)
+
+        effect.update(point: CGPoint(x: 10, y: 20), time: 1)
+        effect.settings.lineWidth = 12
+        effect.update(point: CGPoint(x: 15, y: 20), time: 1.05)
+        let original = try XCTUnwrap(surface.sublayers?.first as? CAShapeLayer)
+        XCTAssertEqual(original.lineWidth, 12)
+
+        effect.settings.lineWidth = 18
+        effect.settings.colorHex = "#123456"
+        effect.update(point: CGPoint(x: 25, y: 20), time: 1.1)
+        let marks = try XCTUnwrap(surface.sublayers as? [CAShapeLayer])
+        XCTAssertEqual(marks.count, 2)
+        XCTAssertTrue(marks.first === original)
+        XCTAssertEqual(marks.last?.path?.boundingBoxOfPath.width, 10)
+        XCTAssertEqual(marks.last?.lineWidth, 18)
+        XCTAssertEqual(marks.last?.strokeColor, HexColor.parse("#123456"))
+    }
+
     @MainActor func testSpotlightPixelsTransitionFromClearToDim() async throws {
         let host = makeHost()
         let effect = SpotlightEffect(settings: .init(radius: 20, edgeSoftness: 20), enabled: true)
@@ -142,22 +215,57 @@ final class RendererTests: XCTestCase {
     }
 
     @MainActor func testTransientLayersAreRemovedAfterTheirAnimationsFinish() async throws {
-        let host = makeHost()
-        let ripple = ClickRippleEffect(settings: .init(duration: 0.02))
-        let trail = TrailEffect(settings: .init(style: .sparkles, lifetime: 0.02), enabled: true)
+        guard !NSScreen.screens.isEmpty else { throw XCTSkip("Requires a WindowServer display.") }
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 40, height: 40),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.hasShadow = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = true
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+        view.wantsLayer = true
+        window.contentView = view
+        window.orderBack(nil)
+        defer { window.close() }
+
+        let host = try XCTUnwrap(view.layer)
+        let duration: TimeInterval = 0.5
+        let ripple = ClickRippleEffect(settings: .init(duration: duration))
+        let trail = TrailEffect(settings: .init(style: .sparkles, lifetime: duration), enabled: true)
         ripple.attach(to: host)
         trail.attach(to: host)
-        ripple.handleClick(button: .left, point: CGPoint(x: 20, y: 20))
-        trail.update(point: CGPoint(x: 20, y: 20), time: 1)
+        // Both transient layers stay clipped outside the transparent window.
+        let point = CGPoint(x: -100, y: -100)
+        ripple.handleClick(button: .left, point: point)
+        trail.update(point: point, time: 1)
         XCTAssertEqual(host.sublayers?.compactMap { $0.sublayers?.count }, [1, 1])
 
+        let start = CACurrentMediaTime()
         CATransaction.flush()
-        let deadline = CACurrentMediaTime() + 1
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(host.sublayers?.compactMap { $0.sublayers?.count }, [1, 1])
+        XCTAssertNotNil(host.sublayers?.first?.sublayers?.first?.presentation())
+
+        let deadline = start + duration + 2
         while host.sublayers?.contains(where: { !($0.sublayers?.isEmpty ?? true) }) == true,
               CACurrentMediaTime() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(host.sublayers?.allSatisfy { $0.sublayers?.isEmpty ?? true } == true)
+        XCTAssertGreaterThanOrEqual(CACurrentMediaTime() - start, duration - 0.025)
+    }
+
+    @MainActor private func imageWidth(of layer: CALayer) throws -> Int {
+        let image = try XCTUnwrap(layer.contents) as AnyObject
+        guard CFGetTypeID(image) == CGImage.typeID else {
+            XCTFail("Expected the layer contents to be a CGImage")
+            return 0
+        }
+        return (image as! CGImage).width
     }
 
     @MainActor private func alpha(in layer: CALayer, at point: CGPoint) throws -> Double {

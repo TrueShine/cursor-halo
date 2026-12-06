@@ -25,11 +25,12 @@ public extension CursorEffect {
 
 public enum OverlayCoordinates {
     /// Converts AppKit screen coordinates using the display's frame in points.
+    /// The screen's top edge is included and its bottom edge is excluded.
     public static func localPoint(
         fromScreen point: CGPoint, in frame: CGRect, flipped: Bool = false
     ) -> CGPoint? {
-        guard point.isFinite, frame.origin.isFinite,
-              frame.width.isFinite, frame.height.isFinite, frame.contains(point) else { return nil }
+        guard point.isFinite, frame.origin.isFinite, frame.width.isFinite, frame.height.isFinite,
+              NSMouseInRect(point, frame, false) else { return nil }
         return CGPoint(
             x: point.x - frame.minX,
             y: flipped ? frame.maxY - point.y : point.y - frame.minY

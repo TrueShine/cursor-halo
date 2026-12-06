@@ -5,8 +5,10 @@ import QuartzCore
         didSet {
             guard settings != oldValue else { return }
             applyStyle()
-            clearCursor()
-            removeMarks()
+            if settings.style != oldValue.style {
+                clearCursor()
+                removeMarks()
+            }
         }
     }
     public private(set) var isEnabled: Bool

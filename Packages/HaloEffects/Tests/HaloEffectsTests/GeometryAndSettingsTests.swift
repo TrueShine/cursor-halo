@@ -20,6 +20,24 @@ final class GeometryAndSettingsTests: XCTestCase {
         XCTAssertNil(OverlayCoordinates.localPoint(fromScreen: CGPoint(x: CGFloat.nan, y: 0), in: right))
     }
 
+    func testTopmostPixelIsInsideInBothLocalOrientations() {
+        let screen = CGRect(x: 10, y: 20, width: 640, height: 480)
+        let topmost = CGPoint(x: 25, y: 500)
+
+        XCTAssertEqual(OverlayCoordinates.localPoint(fromScreen: topmost, in: screen), CGPoint(x: 15, y: 480))
+        XCTAssertEqual(OverlayCoordinates.localPoint(fromScreen: topmost, in: screen, flipped: true), CGPoint(x: 15, y: 0))
+        XCTAssertNil(OverlayCoordinates.localPoint(fromScreen: CGPoint(x: 25, y: 20), in: screen))
+    }
+
+    func testLowerScreenOwnsSharedVerticalBoundary() {
+        let lower = CGRect(x: -100, y: -200, width: 800, height: 600)
+        let upper = CGRect(x: -100, y: 400, width: 800, height: 600)
+        let boundary = CGPoint(x: 200, y: 400)
+
+        XCTAssertEqual(OverlayCoordinates.localPoint(fromScreen: boundary, in: lower), CGPoint(x: 300, y: 600))
+        XCTAssertNil(OverlayCoordinates.localPoint(fromScreen: boundary, in: upper))
+    }
+
     func testParsesRGBAndRGBAHexInSRGB() throws {
         let rgb = try XCTUnwrap(HexColor.parse(" #0a84fF\n"))
         let rgba = try XCTUnwrap(HexColor.parse("10203080"))
