@@ -1,15 +1,20 @@
 name: release
 
 # v* 태그 푸시 → 테스트 → 유니버설 .app (ad-hoc 서명, 비공증) → zip + SHA256 → GitHub 릴리스.
-# workflow_dispatch 는 dry-run: 릴리스를 만들지 않고 zip 을 아티팩트로만 올린다.
+# workflow_dispatch 와 릴리스 관련 파일을 바꾸는 PR 은 dry-run: 릴리스 없이 zip 을 아티팩트로만 올린다.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: "dry-run 에 쓸 버전 (v 없이, RELEASE_NOTES.md 에 해당 절이 있어야 함)"
-        default: "0.1.0"
+        description: "dry-run 버전 (비우면 docs/RELEASE_NOTES.md 맨 위 절)"
+        default: ""
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/make-app.sh
+      - docs/RELEASE_NOTES.md
 
 permissions:
   contents: write
@@ -22,13 +27,16 @@ jobs:
   release:
     runs-on: macos-26
     env:
-      RAW_VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      RAW_VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Version and release notes
         run: |
           VERSION="${RAW_VERSION#v}"
+          if [ -z "$VERSION" ]; then  # dry-run 기본값: 릴리스 노트 맨 위 버전
+            VERSION="$(sed -n 's/^## v\([^ ]*\).*/\1/p' docs/RELEASE_NOTES.md | head -1)"
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "ZIP=CursorHalo-$VERSION.zip" >> "$GITHUB_ENV"
           # docs/RELEASE_NOTES.md 의 "## v<버전>" 절만 뽑는다 (다음 "## " 전까지).
