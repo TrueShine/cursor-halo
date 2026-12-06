@@ -36,9 +36,9 @@ internal static class TrayApplication
             }
 
             var opened = settings.Current;
-            string? SaveDraft(AppSettings draft)
+            string? SaveDraft(AppSettings draft, bool presetLoaded)
             {
-                string? error = settings.Apply(SettingsEdits.Merge(opened, draft, settings.Current));
+                string? error = settings.Apply(SettingsEdits.Merge(opened, draft, settings.Current, presetLoaded));
                 if (error is null) opened = settings.Current;
                 return error;
             }

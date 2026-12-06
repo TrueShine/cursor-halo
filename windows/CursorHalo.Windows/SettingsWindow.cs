@@ -14,7 +14,7 @@ namespace CursorHalo.Windows;
 
 internal sealed partial class SettingsWindow : Window
 {
-    private readonly Func<AppSettings, string?> apply;
+    private readonly Func<AppSettings, bool, string?> apply;
     private readonly List<Action> refreshInputs = [];
     private readonly List<EffectPreview> previews = [];
     private readonly HashSet<TextBox> invalidColors = [];
@@ -25,6 +25,8 @@ internal sealed partial class SettingsWindow : Window
     private AppSettings draft;
     private bool refreshing;
     private bool recoverySave;
+    // Set by an explicit preset load so Apply commits its effects as one unit, even for the opened preset ID.
+    private bool presetLoaded;
 
     internal Func<AppSettings>? ReadAppliedSettings { get; init; }
     internal Func<string?>? ReadStartupWarning { get; init; }
@@ -39,7 +41,7 @@ internal sealed partial class SettingsWindow : Window
     }
 
     internal SettingsWindow(AppSettings applied, IReadOnlyList<DisplayInfo> displays,
-        Func<AppSettings, string?> apply, string? startupWarning)
+        Func<AppSettings, bool, string?> apply, string? startupWarning)
     {
         this.applied = draft = applied;
         this.apply = apply;
@@ -251,6 +253,7 @@ internal sealed partial class SettingsWindow : Window
             if (presets.SelectedItem is Preset preset)
             {
                 draft = draft.WithPreset(preset);
+                presetLoaded = true;
                 RefreshInputs();
                 UpdateDraft();
             }
@@ -259,6 +262,7 @@ internal sealed partial class SettingsWindow : Window
         {
             var preset = new Preset(Guid.NewGuid().ToString("N"), name.Text.Trim(), draft.Effects);
             draft = (draft with { CustomPresets = [.. draft.CustomPresets, preset] }).WithPreset(preset);
+            presetLoaded = true;
             name.Clear();
             RefreshInputs();
             UpdateDraft();
@@ -375,7 +379,7 @@ internal sealed partial class SettingsWindow : Window
         try
         {
             draft.Validate();
-            error = apply(draft);
+            error = apply(draft, presetLoaded);
         }
         catch (InvalidDataException invalid)
         {
@@ -388,7 +392,7 @@ internal sealed partial class SettingsWindow : Window
         }
 
         applied = draft = ReadAppliedSettings?.Invoke() ?? draft;
-        recoverySave = false;
+        recoverySave = presetLoaded = false;
         warning.Text = ReadStartupWarning?.Invoke() ?? "";
         warning.Visibility = warning.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RefreshInputs();
@@ -419,6 +423,8 @@ internal sealed partial class SettingsWindow : Window
             !draft.CustomPresets.SequenceEqual(applied.CustomPresets) ||
             draft.Shortcuts.Count != applied.Shortcuts.Count ||
             draft.Shortcuts.Any(item => !applied.Shortcuts.TryGetValue(item.Key, out var value) || item.Value != value);
+        // A loaded preset stays pending: the saved settings may have moved to another preset since the window opened.
+        changed |= presetLoaded;
         applyButton.IsEnabled = (changed || recoverySave) && invalidColors.Count == 0;
         ShowStatus(invalidColors.Count > 0 ? "Correct the color fields with a format message." :
             changed ? "Unsaved changes. Closing discards them." :

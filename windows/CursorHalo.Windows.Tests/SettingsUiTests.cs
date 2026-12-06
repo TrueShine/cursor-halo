@@ -18,6 +18,7 @@ internal static class SettingsUiTests
     {
         DraftRequiresApply();
         ApplyPreservesUneditedChanges();
+        ExplicitPresetLoadAppliesAsUnit();
         StartupRecoveryCanSaveDefaults();
         MinimumSizeLayout();
         RenderEffectPreviews();
@@ -28,9 +29,9 @@ internal static class SettingsUiTests
     {
         var opened = new AppSettings();
         var latest = opened;
-        var window = new SettingsWindow(opened, [], draft =>
+        var window = new SettingsWindow(opened, [], (draft, presetLoaded) =>
         {
-            latest = SettingsEdits.Merge(opened, draft, latest);
+            latest = SettingsEdits.Merge(opened, draft, latest, presetLoaded);
             opened = latest;
             return null;
         }, null) { ReadAppliedSettings = () => latest };
@@ -63,13 +64,107 @@ internal static class SettingsUiTests
         finally { window.Close(); }
     }
 
+    // Mirrors TrayApplication: Apply merges the draft into the latest saved settings, which the tray may have changed.
+    private static void ExplicitPresetLoadAppliesAsUnit()
+    {
+        var recording = new AppSettings();
+        var modified = recording with
+        {
+            Effects = recording.Effects with { Highlight = recording.Effects.Highlight with { Diameter = 80 } }
+        };
+        // Window opened on a modified or clean Recording; the tray then selects Decorative; the window reloads Recording.
+        foreach (var start in new[] { modified, recording })
+        {
+            var opened = start;
+            var latest = start;
+            int saves = 0;
+            var window = new SettingsWindow(opened, [], (draft, presetLoaded) =>
+            {
+                saves++;
+                latest = SettingsEdits.Merge(opened, draft, latest, presetLoaded);
+                opened = latest;
+                return null;
+            }, null) { ReadAppliedSettings = () => latest };
+            try
+            {
+                var apply = Find<Button>(window, "ApplySettings");
+                var diameter = Find<Slider>(window, "HighlightDiameter");
+                Check(!apply.IsEnabled && diameter.Value == start.Effects.Highlight.Diameter,
+                    "The window must open clean and show the saved effects.");
+                latest = latest.WithPreset(Preset.Decorative);
+                LoadPreset(window, Preset.Recording);
+                Check(apply.IsEnabled && diameter.Value == 56 &&
+                    Find<TextBlock>(window, "DraftPreset").Text == "Active preset · Recording" &&
+                    Find<TextBlock>(window, "ApplyStatus").Text == "Unsaved changes. Closing discards them.",
+                    "An explicit preset load must refresh the inputs and stay pending even when it matches the opened settings.");
+                window.ApplyDraft();
+                Check(saves == 1 && latest.ActivePresetId == Preset.Recording.Id && latest.Effects == Preset.Recording.Effects &&
+                    !apply.IsEnabled, "Reloading the opened preset must replace the effects and active ID as one unit.");
+
+                // After a load, field edits stay within the preset unit while other settings still merge.
+                LoadPreset(window, Preset.Presentation);
+                diameter.Value = 120;
+                latest = latest.WithPreset(Preset.Decorative) with { Enabled = false };
+                window.ApplyDraft();
+                Check(saves == 2 && latest.ActivePresetId == Preset.Presentation.Id && !latest.Enabled &&
+                    latest.Effects == Preset.Presentation.Effects with
+                    {
+                        Highlight = Preset.Presentation.Effects.Highlight with { Diameter = 120 }
+                    }, "A loaded preset with edits must apply whole while unrelated tray changes survive.");
+
+                // Without a load, edits merge field by field again.
+                diameter.Value = 130;
+                latest = latest with { Effects = latest.Effects with { Trail = latest.Effects.Trail with { Enabled = true } } };
+                window.ApplyDraft();
+                Check(saves == 3 && latest.Effects.Highlight.Diameter == 130 && latest.Effects.Trail.Enabled &&
+                    latest.ActivePresetId == Preset.Presentation.Id, "Ordinary edits after Apply must merge per field.");
+
+                // Closing discards a pending load.
+                LoadPreset(window, Preset.Decorative);
+            }
+            finally { window.Close(); }
+            var reopened = new SettingsWindow(latest, [], (_, _) => throw new InvalidOperationException("Unexpected Apply."), null);
+            try
+            {
+                Check(!Find<Button>(reopened, "ApplySettings").IsEnabled && latest.ActivePresetId == Preset.Presentation.Id,
+                    "Closing must discard a loaded preset that was not applied.");
+            }
+            finally { reopened.Close(); }
+        }
+
+        // A recovery save keeps the single explicit save and commits a loaded preset.
+        AppSettings? saved = null;
+        var recovery = new SettingsWindow(new AppSettings(), [], (draft, presetLoaded) =>
+        {
+            Check(saved is null && presetLoaded, "Recovery must save the loaded preset exactly once.");
+            saved = draft;
+            return null;
+        }, "Saved settings could not be loaded.") { OfferRecoverySave = true };
+        try
+        {
+            LoadPreset(recovery, Preset.Decorative);
+            recovery.ApplyDraft();
+            recovery.ApplyDraft();
+            Check(saved is { ActivePresetId: "builtin.decorative" } && saved.Effects == Preset.Decorative.Effects &&
+                !Find<Button>(recovery, "ApplySettings").IsEnabled, "Recovery Apply must clear the pending preset load.");
+        }
+        finally { recovery.Close(); }
+    }
+
+    private static void LoadPreset(SettingsWindow window, Preset preset)
+    {
+        var presets = Find<ComboBox>(window, "SettingsPreset");
+        presets.SelectedItem = presets.Items.Cast<Preset>().First(item => item.Id == preset.Id);
+        Find<Button>(window, "LoadPreset").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+    }
+
     private static void DraftRequiresApply()
     {
         var original = new AppSettings();
         int attempts = 0;
         AppSettings? applied = null;
         var displays = new[] { new DisplayInfo(@"\\.\DISPLAY2", "Secondary monitor", default) };
-        var window = new SettingsWindow(original, displays, candidate =>
+        var window = new SettingsWindow(original, displays, (candidate, _) =>
         {
             attempts++;
             if (attempts == 1) return "The settings could not be saved.";
@@ -124,7 +219,7 @@ internal static class SettingsUiTests
             window.Close();
         }
 
-        var reopened = new SettingsWindow(applied!, displays, _ => throw new InvalidOperationException("Unexpected Apply."), null);
+        var reopened = new SettingsWindow(applied!, displays, (_, _) => throw new InvalidOperationException("Unexpected Apply."), null);
         try
         {
             Check(Find<Slider>(reopened, "HighlightDiameter").Value == 91 &&
@@ -140,7 +235,7 @@ internal static class SettingsUiTests
     {
         var defaults = new AppSettings();
         int saves = 0;
-        var window = new SettingsWindow(defaults, [], candidate =>
+        var window = new SettingsWindow(defaults, [], (candidate, _) =>
         {
             Check(candidate == defaults, "A recovery save must persist the fallback settings as presented.");
             saves++;
@@ -158,7 +253,7 @@ internal static class SettingsUiTests
             window.Close();
         }
 
-        var shortcutWarning = new SettingsWindow(defaults, [], _ => throw new InvalidOperationException("Unexpected Apply."),
+        var shortcutWarning = new SettingsWindow(defaults, [], (_, _) => throw new InvalidOperationException("Unexpected Apply."),
             "Unavailable global shortcuts: Ctrl+Alt+A.");
         try
         {
@@ -178,7 +273,7 @@ internal static class SettingsUiTests
                 Trail = new(Style: TrailStyle.SparkleParticles)
             }
         };
-        var window = new SettingsWindow(applied, [], _ => throw new InvalidOperationException("Unexpected Apply."), null);
+        var window = new SettingsWindow(applied, [], (_, _) => throw new InvalidOperationException("Unexpected Apply."), null);
         var root = (FrameworkElement)window.Content;
         window.Content = null;
         try

@@ -6,7 +6,8 @@ namespace CursorHalo.Windows;
 
 internal static class SettingsEdits
 {
-    internal static AppSettings Merge(AppSettings opened, AppSettings draft, AppSettings latest)
+    // replaceEffects marks an explicit preset load: its effects and ID apply as one unit, even when the ID is unchanged.
+    internal static AppSettings Merge(AppSettings opened, AppSettings draft, AppSettings latest, bool replaceEffects = false)
     {
         if (ReferenceEquals(opened, latest)) return draft;
 
@@ -27,10 +28,12 @@ internal static class SettingsEdits
             if (preset != originalPresets.GetValueOrDefault(id))
                 customPresets[id] = preset;
 
-        string? active = Edited(opened.ActivePresetId, draft.ActivePresetId, latest.ActivePresetId);
+        bool selectedPreset = replaceEffects ||
+            draft.ActivePresetId is not null && draft.ActivePresetId != opened.ActivePresetId;
+        string? active = selectedPreset ? draft.ActivePresetId :
+            Edited(opened.ActivePresetId, draft.ActivePresetId, latest.ActivePresetId);
         if (active is not null && !customPresets.ContainsKey(active) && !Preset.BuiltIn.Any(preset => preset.Id == active))
             active = null;
-        bool selectedPreset = draft.ActivePresetId is not null && draft.ActivePresetId != opened.ActivePresetId;
 
         return latest with
         {
