@@ -20,6 +20,7 @@ internal sealed class EffectScene
     private readonly List<TrailMark> trail = new(256);
     private (EffectPoint Point, double Time)? lastSample;
     private (EffectPoint Point, double Time)? pendingSample;
+    private double pointerTime = double.NegativeInfinity;
     private double lastActivity;
     private double spotlightFrom;
     private double spotlightStart;
@@ -47,18 +48,32 @@ internal sealed class EffectScene
         }
     }
 
-    internal bool Sample(Point point, double now, double scale = 1, ClickButtons buttons = ClickButtons.None)
+    internal bool Sample(Point? point, double now, double scale = 1, ClickButtons buttons = ClickButtons.None)
     {
-        var cursor = new EffectPoint(point, scale);
+        EffectPoint? cursor = point is { } position ? new EffectPoint(position, scale) : null;
+        bool changed = false;
+        // A queued click can still be visible after its pointer position becomes stale.
+        if (enabled && cursor is { } click)
+        {
+            if ((buttons & ClickButtons.Left) != 0) changed |= AddRipple(click, ClickButtons.Left, now);
+            if ((buttons & ClickButtons.Right) != 0) changed |= AddRipple(click, ClickButtons.Right, now);
+        }
+        if (now < pointerTime) return changed;
+        pointerTime = now;
+        if (cursor is not { } sample)
+        {
+            if (Cursor is null) return false;
+            ClearPointer(clearRipples: false);
+            return true;
+        }
+
         bool moved = Cursor != cursor;
         Cursor = cursor;
-        if (!enabled || (!moved && buttons == ClickButtons.None)) return false;
-        bool changed = Effects.Highlight is { Enabled: true, Opacity: > 0 };
+        if (!enabled || (!moved && buttons == ClickButtons.None)) return changed;
+        changed |= Effects.Highlight is { Enabled: true, Opacity: > 0 };
         lastActivity = now;
         if (moved && Effects.Trail is { Enabled: true, Opacity: > 0 })
-            changed |= RecordTrail(cursor, now);
-        if ((buttons & ClickButtons.Left) != 0) changed |= AddRipple(cursor, ClickButtons.Left, now);
-        if ((buttons & ClickButtons.Right) != 0) changed |= AddRipple(cursor, ClickButtons.Right, now);
+            changed |= RecordTrail(sample, now);
         return changed || (moved && SpotlightOpacity(now) > 0);
     }
 

@@ -54,15 +54,13 @@ internal sealed class DesktopEffects : IDisposable
     }
 
     internal static bool RouteSample(EffectScene scene, ReadOnlySpan<(DisplayInfo Display, double Scale)> displays,
-        Point point, double sampleTime, ClickButtons buttons)
+        Point? point, double sampleTime, ClickButtons buttons)
     {
-        foreach (var (display, scale) in displays)
-            if (display.Contains(point))
-                return scene.Sample(point, sampleTime, scale, buttons);
-        if (scene.Cursor is null) return false;
-        // Existing ripples still belong to the display where their button event occurred.
-        scene.ClearPointer(clearRipples: false);
-        return true;
+        if (point is { } position)
+            foreach (var (display, scale) in displays)
+                if (display.Contains(position))
+                    return scene.Sample(position, sampleTime, scale, buttons);
+        return scene.Sample(null, sampleTime);
     }
 
     private void QueueRebuild()
@@ -76,8 +74,7 @@ internal sealed class DesktopEffects : IDisposable
                 if (settings.DisplayDevice is null || display.DeviceName == settings.DisplayDevice)
                     overlays.Add(new DesktopOverlay(display, QueueRebuild));
             inputDisplays = overlays.ConvertAll(overlay => (overlay.Display, overlay.PixelScale)).ToArray();
-            if (DesktopInput.CursorPosition() is Point point)
-                RouteSample(scene, inputDisplays, point, Now, ClickButtons.None);
+            RouteSample(scene, inputDisplays, DesktopInput.CursorPosition(), Now, ClickButtons.None);
             Render(Now);
         }, DispatcherPriority.Normal);
     }

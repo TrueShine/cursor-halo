@@ -11,6 +11,7 @@ internal static class SceneChecks
         SmokeChecks.Run();
         MixedDpiBoundary();
         DelayedClicks();
+        RebuildKeepsQueuedClicksSeparate();
         TrailSampling();
         TrailJoin();
         AnimationLifecycle();
@@ -137,6 +138,73 @@ internal static class SceneChecks
         scene.ClearPointer();
         Check(scene.Cursor is null && scene.Ripples.Count == 0 &&
             double.IsPositiveInfinity(scene.NextFrameAt(5)), "Resetting the pointer should stop pending frames.");
+    }
+
+    private static void RebuildKeepsQueuedClicksSeparate()
+    {
+        var left = new DisplayInfo("left", "Left", new PixelRect { Left = -320, Top = -120, Right = 0, Bottom = 180 });
+        var right = new DisplayInfo("right", "Right", new PixelRect { Left = 0, Top = 0, Right = 320, Bottom = 240 });
+        (DisplayInfo Display, double Scale)[] displays = [(left, 1.5), (right, 1)];
+        var scene = new EffectScene();
+        scene.Configure(new EffectSettings { Highlight = new(Enabled: false), Trail = new(Enabled: true) }, true, 0);
+
+        void Deliver(int x, double time, ClickButtons buttons = ClickButtons.None) =>
+            DesktopEffects.RouteSample(scene, displays, new Point(x, 60), time, buttons);
+
+        scene.ClearPointer();
+        Deliver(40, .17);
+        Deliver(-24, .04, ClickButtons.Left);
+        byte earlyAlpha = RippleColumnAlpha(.17);
+        byte laterAlpha = RippleColumnAlpha(.32);
+        Check(earlyAlpha > laterAlpha && laterAlpha > 0,
+            "A delayed ripple should fade from its original event time.");
+
+        Deliver(0, .06, ClickButtons.Right);
+        Deliver(-500, .07);
+        scene.Advance(.18);
+        Check(scene.Cursor == new EffectPoint(new Point(40, 60), 1) && scene.Trail.Count == 0 &&
+            scene.Ripples is [var leftClick, var rightClick] &&
+            leftClick == new Ripple(new EffectPoint(new Point(-24, 60), 1.5), ClickButtons.Left, .04) &&
+            rightClick == new Ripple(new EffectPoint(new Point(0, 60), 1), ClickButtons.Right, .06),
+            "A rebuild should retain its new pointer and each queued click's original point, DPI and age.");
+
+        Deliver(38, .185);
+        Deliver(-48, .1);
+        scene.Advance(.205);
+        Deliver(-4, .23);
+        scene.Advance(.23);
+        Check(scene.Trail is [var first, var seam] &&
+            first.Start == new EffectPoint(new Point(40, 60), 1) &&
+            first.End == new EffectPoint(new Point(38, 60), 1) &&
+            seam.Start == first.End && seam.End == new EffectPoint(new Point(-4, 60), 1.5),
+            "Stale motion should leave the pending endpoint and the next mixed-DPI trail segment intact.");
+
+        Deliver(-500, .24);
+        Deliver(-12, .235);
+        Check(scene.Cursor is null && scene.Trail.Count == 0 && scene.Ripples.Count == 2,
+            "A stale sample should not restore a pointer cleared by newer off-display motion.");
+        scene.Advance(.545);
+        Check(scene.Ripples is [var remaining] && remaining.Button == ClickButtons.Right,
+            "The left ripple should expire first on its original schedule.");
+        scene.Advance(.565);
+        Check(scene.Ripples.Count == 0, "Both ripples should expire based on their event times.");
+
+        scene.ClearPointer();
+        DesktopEffects.RouteSample(scene, displays, null, .57, ClickButtons.None);
+        Deliver(-24, .56, ClickButtons.Left);
+        Check(scene.Cursor is null && scene.Trail.Count == 0 && scene.Ripples is [var unseeded] && unseeded.Time == .56,
+            "A rebuild with no current cursor should still reject stale motion and retain a valid click.");
+
+        byte RippleColumnAlpha(double time)
+        {
+            var frame = SmokeChecks.Render(scene, left.PixelBounds, time);
+            var column = new byte[frame.PixelHeight * 4];
+            frame.CopyPixels(new Int32Rect(296, 0, 1, frame.PixelHeight), column, 4, 0);
+            byte peak = 0;
+            for (int index = 3; index < column.Length; index += 4)
+                peak = Math.Max(peak, column[index]);
+            return peak;
+        }
     }
 
     private static void TrailJoin()
