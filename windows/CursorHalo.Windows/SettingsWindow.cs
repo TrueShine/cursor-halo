@@ -24,8 +24,19 @@ internal sealed partial class SettingsWindow : Window
     private AppSettings applied;
     private AppSettings draft;
     private bool refreshing;
+    private bool recoverySave;
 
     internal Func<AppSettings>? ReadAppliedSettings { get; init; }
+    internal Func<string?>? ReadStartupWarning { get; init; }
+
+    internal bool OfferRecoverySave
+    {
+        init
+        {
+            recoverySave = value;
+            UpdateDraft();
+        }
+    }
 
     internal SettingsWindow(AppSettings applied, IReadOnlyList<DisplayInfo> displays,
         Func<AppSettings, string?> apply, string? startupWarning)
@@ -40,9 +51,9 @@ internal sealed partial class SettingsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontSize = 14;
         UseLayoutRounding = true;
-        SetResourceReference(BackgroundProperty, SystemColors.ControlBrushKey);
-
         var root = new DockPanel { Margin = new Thickness(16) };
+        SetResourceReference(BackgroundProperty, SystemColors.ControlBrushKey);
+        root.SetResourceReference(Panel.BackgroundProperty, SystemColors.ControlBrushKey);
         KeyboardNavigation.SetTabNavigation(root, KeyboardNavigationMode.Cycle);
         Content = root;
 
@@ -377,7 +388,9 @@ internal sealed partial class SettingsWindow : Window
         }
 
         applied = draft = ReadAppliedSettings?.Invoke() ?? draft;
-        warning.Visibility = Visibility.Collapsed;
+        recoverySave = false;
+        warning.Text = ReadStartupWarning?.Invoke() ?? "";
+        warning.Visibility = warning.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RefreshInputs();
         UpdateDraft();
         ShowStatus("Settings applied and saved.");
@@ -406,9 +419,10 @@ internal sealed partial class SettingsWindow : Window
             !draft.CustomPresets.SequenceEqual(applied.CustomPresets) ||
             draft.Shortcuts.Count != applied.Shortcuts.Count ||
             draft.Shortcuts.Any(item => !applied.Shortcuts.TryGetValue(item.Key, out var value) || item.Value != value);
-        applyButton.IsEnabled = changed && invalidColors.Count == 0;
+        applyButton.IsEnabled = (changed || recoverySave) && invalidColors.Count == 0;
         ShowStatus(invalidColors.Count > 0 ? "Correct the color fields with a format message." :
-            changed ? "Unsaved changes. Closing discards them." : "Settings are up to date.");
+            changed ? "Unsaved changes. Closing discards them." :
+            recoverySave ? "Review the warning before saving." : "Settings are up to date.");
     }
 
     private void ShowStatus(string message)

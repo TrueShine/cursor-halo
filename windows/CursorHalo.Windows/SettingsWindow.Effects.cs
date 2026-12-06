@@ -234,7 +234,9 @@ internal sealed partial class SettingsWindow
 
     private static ComboBox ChoiceBox<T>(IReadOnlyList<Choice<T>> choices) => new()
     {
-        ItemsSource = choices, DisplayMemberPath = nameof(Choice<T>.Label), MinHeight = 28,
+        ItemsSource = choices,
+        DisplayMemberPath = nameof(Choice<T>.Label),
+        MinHeight = 28,
         VerticalContentAlignment = VerticalAlignment.Center
     };
 
@@ -267,9 +269,15 @@ internal sealed partial class SettingsWindow
     {
         var slider = new Slider
         {
-            Minimum = minimum, Maximum = maximum, SmallChange = step, LargeChange = step * 5,
-            TickFrequency = step, TickPlacement = TickPlacement.None, IsSnapToTickEnabled = true,
-            IsMoveToPointEnabled = true, MinHeight = 24
+            Minimum = minimum,
+            Maximum = maximum,
+            SmallChange = step,
+            LargeChange = step * 5,
+            TickFrequency = step,
+            TickPlacement = TickPlacement.None,
+            IsSnapToTickEnabled = true,
+            IsMoveToPointEnabled = true,
+            MinHeight = 24
         };
         NameControl(slider, id, label);
         var value = Text("", wrap: true);

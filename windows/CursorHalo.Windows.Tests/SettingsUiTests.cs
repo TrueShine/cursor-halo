@@ -18,6 +18,7 @@ internal static class SettingsUiTests
     {
         DraftRequiresApply();
         ApplyPreservesUneditedChanges();
+        StartupRecoveryCanSaveDefaults();
         MinimumSizeLayout();
         RenderEffectPreviews();
         Console.WriteLine("Settings UI tested offscreen at 100% and 150% scale.");
@@ -74,7 +75,7 @@ internal static class SettingsUiTests
             if (attempts == 1) return "The settings could not be saved.";
             applied = candidate;
             return null;
-        }, "A startup warning.");
+        }, null);
         try
         {
             var apply = Find<Button>(window, "ApplySettings");
@@ -133,6 +134,38 @@ internal static class SettingsUiTests
         {
             reopened.Close();
         }
+    }
+
+    private static void StartupRecoveryCanSaveDefaults()
+    {
+        var defaults = new AppSettings();
+        int saves = 0;
+        var window = new SettingsWindow(defaults, [], candidate =>
+        {
+            Check(candidate == defaults, "A recovery save must persist the fallback settings as presented.");
+            saves++;
+            return null;
+        }, "Saved settings could not be loaded. Apply and save to replace them.") { OfferRecoverySave = true };
+        try
+        {
+            var apply = Find<Button>(window, "ApplySettings");
+            Check(apply.IsEnabled && saves == 0, "Recovery must offer an explicit save without a dummy edit.");
+            window.ApplyDraft();
+            Check(!apply.IsEnabled && saves == 1, "A successful recovery save must clear the warning and mark settings clean.");
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        var shortcutWarning = new SettingsWindow(defaults, [], _ => throw new InvalidOperationException("Unexpected Apply."),
+            "Unavailable global shortcuts: Ctrl+Alt+A.");
+        try
+        {
+            Check(!Find<Button>(shortcutWarning, "ApplySettings").IsEnabled,
+                "An unavailable shortcut should prompt editing its binding.");
+        }
+        finally { shortcutWarning.Close(); }
     }
 
     private static void MinimumSizeLayout()

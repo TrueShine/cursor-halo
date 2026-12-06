@@ -17,6 +17,7 @@ internal sealed class UserSettings
 
     internal AppSettings Current { get; private set; }
     internal string? StartupWarning { get; private set; }
+    internal bool RequiresRecovery => loadError is not null;
 
     internal event Action<AppSettings>? Applied;
 

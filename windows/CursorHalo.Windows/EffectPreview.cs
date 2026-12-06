@@ -38,7 +38,9 @@ internal sealed class EffectPreview : DockPanel
         header.Children.Add(play);
         var label = new TextBlock
         {
-            Text = "Preview", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center
+            Text = "Preview",
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
         };
         AutomationProperties.SetHeadingLevel(label, AutomationHeadingLevel.Level2);
         header.Children.Add(label);
@@ -179,45 +181,45 @@ internal sealed class EffectPreview : DockPanel
             switch (kind)
             {
                 case PreviewKind.Ripple:
-                {
-                    const double left = .14;
-                    double right = elapsed is null ? left + .001 : .68;
-                    double now = elapsed ?? right + .27 * sample.Ripple.Duration;
-                    if (now >= left) scene.Sample(Motion(bounds, .29), left, .28, ClickButtons.Left);
-                    if (now >= right) scene.Sample(Motion(bounds, .71), right, .28, ClickButtons.Right);
-                    scene.Sample(Motion(bounds, elapsed is null ? .71 : Math.Min(now / .94, 1)), now, .28);
-                    return now;
-                }
-                case PreviewKind.Spotlight:
-                {
-                    double now = elapsed ?? sample.Spotlight.FadeDuration + .01;
-                    double fadeOut = Math.Max(MotionLength, sample.Spotlight.FadeDuration);
-                    if (elapsed is not null && now >= fadeOut)
-                        scene.Configure(sample with { Spotlight = sample.Spotlight with { Enabled = false } }, true, fadeOut);
-                    scene.Sample(Motion(bounds, elapsed is null ? .55 : Math.Min(now / MotionLength, 1)), now, .23);
-                    return now;
-                }
-                case PreviewKind.Trail:
-                {
-                    double now = elapsed ?? .86;
-                    double end = Math.Min(now, MotionLength);
-                    for (int tick = 0; tick / 240.0 < end; ++tick)
                     {
-                        double time = tick / 240.0;
-                        scene.Sample(Motion(bounds, time / MotionLength), time, .68);
+                        const double left = .14;
+                        double right = elapsed is null ? left + .001 : .68;
+                        double now = elapsed ?? right + .27 * sample.Ripple.Duration;
+                        if (now >= left) scene.Sample(Motion(bounds, .29), left, .28, ClickButtons.Left);
+                        if (now >= right) scene.Sample(Motion(bounds, .71), right, .28, ClickButtons.Right);
+                        scene.Sample(Motion(bounds, elapsed is null ? .71 : Math.Min(now / .94, 1)), now, .28);
+                        return now;
                     }
-                    scene.Sample(Motion(bounds, end / MotionLength), end, .68);
-                    return now;
-                }
+                case PreviewKind.Spotlight:
+                    {
+                        double now = elapsed ?? sample.Spotlight.FadeDuration + .01;
+                        double fadeOut = Math.Max(MotionLength, sample.Spotlight.FadeDuration);
+                        if (elapsed is not null && now >= fadeOut)
+                            scene.Configure(sample with { Spotlight = sample.Spotlight with { Enabled = false } }, true, fadeOut);
+                        scene.Sample(Motion(bounds, elapsed is null ? .55 : Math.Min(now / MotionLength, 1)), now, .23);
+                        return now;
+                    }
+                case PreviewKind.Trail:
+                    {
+                        double now = elapsed ?? .86;
+                        double end = Math.Min(now, MotionLength);
+                        for (int tick = 0; tick / 240.0 < end; ++tick)
+                        {
+                            double time = tick / 240.0;
+                            scene.Sample(Motion(bounds, time / MotionLength), time, .68);
+                        }
+                        scene.Sample(Motion(bounds, end / MotionLength), end, .68);
+                        return now;
+                    }
                 default:
-                {
-                    double now = elapsed ?? .66;
-                    double lastMotion = Math.Min(now, MotionLength);
-                    scene.Sample(Motion(bounds, lastMotion / MotionLength), lastMotion, .54);
-                    // Compress the pause in the sample while keeping the actual fade duration.
-                    return sample.Highlight.IdleFade && now > MotionLength + IdleDelay
-                        ? now + sample.Highlight.IdleDelay - IdleDelay : lastMotion;
-                }
+                    {
+                        double now = elapsed ?? .66;
+                        double lastMotion = Math.Min(now, MotionLength);
+                        scene.Sample(Motion(bounds, lastMotion / MotionLength), lastMotion, .54);
+                        // Compress the pause in the sample while keeping the actual fade duration.
+                        return sample.Highlight.IdleFade && now > MotionLength + IdleDelay
+                            ? now + sample.Highlight.IdleDelay - IdleDelay : lastMotion;
+                    }
             }
         }
 
