@@ -2,7 +2,7 @@
 
 [English](README.md) · **한국어**
 
-[![macOS 14 이상용 최신 릴리스](https://img.shields.io/github/v/release/TrueShine/cursor-halo?filter=v%2A&label=macOS%2014%2B&logo=apple&color=blue)](https://github.com/TrueShine/cursor-halo/releases/latest) [![Windows 11 x64용 v0.1.0](https://img.shields.io/badge/Windows%2011%20x64-v0.1.0-blue)](https://github.com/TrueShine/cursor-halo/releases/tag/windows-v0.1.0) [![테스트 상태](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml)
+[![macOS 14 이상용 최신 릴리스](https://img.shields.io/github/v/release/TrueShine/cursor-halo?filter=v%2A&label=macOS%2014%2B&logo=apple&color=blue)](https://github.com/TrueShine/cursor-halo/releases/latest) [![Windows 11 x64용 최신 릴리스](https://img.shields.io/github/v/release/TrueShine/cursor-halo?filter=windows-v%2A&label=Windows%2011%20x64&color=blue)](https://github.com/TrueShine/cursor-halo/releases?q=Windows) [![테스트 상태](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml)
 
 마우스 커서 하이라이트, 클릭 물결, 스포트라이트, 트레일 효과. macOS에서는 메뉴바 앱으로, Windows 0.1.0부터는 Windows 11 x64의 시스템 트레이 앱으로 동작한다.
 
