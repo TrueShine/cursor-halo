@@ -8,19 +8,23 @@ import Testing
 
 @MainActor
 struct SettingsModelTests {
-    @Test func sliderBindingPersistsEveryChange() throws {
+    @Test func sliderBindingPublishesEachTickAndPersistsLatestValueOnFlush() throws {
         let fixture = try Fixture()
-        let diameter = fixture.model.binding(\.effects.highlight.diameter)
+        let diameter = fixture.model.sliderBinding(\.highlight.diameter)
+        let initial = fixture.reopenedStore().settings.effects.highlight.diameter
         for value in [74.0, 83.0, 125.0] {
             diameter.wrappedValue = value
+            #expect(diameter.wrappedValue == value)
             #expect(fixture.store.settings.effects.highlight.diameter == value)
-            #expect(fixture.reopenedStore().settings.effects.highlight.diameter == value)
         }
+        #expect(fixture.reopenedStore().settings.effects.highlight.diameter == initial)
 
         diameter.wrappedValue = 800
         #expect(diameter.wrappedValue == HighlightSettings.diameterRange.upperBound)
         #expect(fixture.store.settings.effects.clickRipple == EffectPreset.recording.effects.clickRipple)
         #expect(fixture.model.settings.isActivePresetModified)
+        try fixture.store.flushPendingChanges()
+        #expect(fixture.reopenedStore().settings == fixture.store.settings)
     }
 
     @Test func settingsChangedOutsideWindowRefreshItsBindings() async throws {

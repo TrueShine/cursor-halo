@@ -2,6 +2,12 @@
 
 릴리스 워크플로(`.github/workflows/release.yml`)는 태그 `vX.Y.Z`를 푸시하면 이 파일의 `## vX.Y.Z` 절(다음 `## ` 제목 전까지)을 GitHub 릴리스 본문으로 쓴다. 새 버전은 맨 위에 절을 추가한다.
 
+## v0.1.1
+
+* 설정 창에서 슬라이더를 움직이는 동안 효과가 즉시 반영되고, 변경 사항은 잠시 멈췄을 때나 앱을 종료할 때 저장된다.
+* 스포트라이트의 반경과 가장자리 부드러움을 조절할 때 생기던 버벅임을 줄였다.
+* macOS 앱에 새 아이콘을 적용하고 README에 배너와 릴리스·테스트·macOS 배지를 추가했다. [PR #10](https://github.com/TrueShine/cursor-halo/pull/10)
+
 ## v0.1.0
 
 Cursor Halo 첫 공개 버전. 메뉴바에 상주하며 마우스 커서에 효과를 입히는 macOS 14(Sonoma) 이상용 앱이다. 설치 방법은 [docs/INSTALL.md](https://github.com/TrueShine/cursor-halo/blob/main/docs/INSTALL.md)를 본다.

@@ -37,6 +37,66 @@ struct SettingsStoreTests {
         #expect(storeB.settings.effects.trail.style == .sparkleParticles)
     }
 
+    @Test func liveEditsNotifyImmediatelyAndFlushLatestValueForQuit() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults, notificationCenter: NotificationCenter())
+        let observed = OSAllocatedUnfairLock(initialState: [Double]())
+        let token = store.addObserver { settings in
+            observed.withLock { $0.append(settings.effects.spotlight.radius) }
+        }
+        defer { token.cancel() }
+
+        for radius in 401...600 {
+            try store.updateLiveEffects { $0.spotlight.radius = Double(radius) }
+        }
+        #expect(observed.withLock { $0 } == (401...600).map(Double.init))
+        #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == nil)
+
+        try store.flushPendingChanges()
+        #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
+        #expect(observed.withLock { $0.count } == 200)
+    }
+
+    @Test func liveEditsSaveAfterPauseAndPreserveLaterCommittedChanges() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        try store.updateLiveEffects { $0.highlight.diameter = 70 }
+        try store.updateLiveEffects { $0.highlight.diameter = 90 }
+
+        let clock = ContinuousClock()
+        let timeout = clock.now + .seconds(5)
+        while defaults.data(forKey: SettingsStore.defaultStorageKey) == nil, clock.now < timeout {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(SettingsStore(userDefaults: defaults).settings.effects.highlight.diameter == 90)
+
+        try store.updateLiveEffects { $0.highlight.diameter = 100 }
+        try store.update { $0.isMasterEnabled = false }
+        #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
+
+        try store.updateLiveEffects { $0.highlight.diameter = 110 }
+        try store.resetToDefaults()
+        try await Task.sleep(for: .milliseconds(350))
+        try store.flushPendingChanges()
+        #expect(SettingsStore(userDefaults: defaults).settings == .default)
+    }
+
+    @Test func liveEditsCannotOverwriteFutureVersion() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let data = Data(#"{"schemaVersion":999,"settings":{}}"#.utf8)
+        defaults.set(data, forKey: SettingsStore.defaultStorageKey)
+        let store = SettingsStore(userDefaults: defaults)
+
+        #expect(throws: SettingsStoreError.futureVersionProtected(found: 999, supported: SettingsSchema.currentVersion)) {
+            try store.updateLiveEffects { $0.spotlight.radius = 300 }
+        }
+        try store.flushPendingChanges()
+        #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == data)
+    }
+
     @Test("Notifies closure observers and NotificationCenter without deadlocking on re-entrant reads")
     func notifiesObserversAndCancelsCleanly() throws {
         let (defaults, suiteName) = makeIsolatedDefaults()

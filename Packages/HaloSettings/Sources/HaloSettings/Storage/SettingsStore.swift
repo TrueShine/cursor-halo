@@ -2,7 +2,7 @@ import Foundation
 import os
 
 public extension Notification.Name {
-    /// Posted whenever `SettingsStore` updates its persisted `CursorHaloSettings`.
+    /// Posted whenever `SettingsStore` updates its current `CursorHaloSettings`.
     static let cursorHaloSettingsDidChange = Notification.Name("com.trueshine.cursorhalo.settingsDidChange")
 }
 
@@ -56,12 +56,18 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     private struct State {
+        struct PendingSave: @unchecked Sendable {
+            let generation: UInt64
+            let work: DispatchWorkItem
+        }
+
         var settings: CursorHaloSettings
         var generation: UInt64 = 0
         var lastLoadError: Error?
         var lastBackupKey: String?
         var futureVersionGuard: FutureVersionGuard?
         var observers: [UUID: @Sendable (CursorHaloSettings) -> Void] = [:]
+        var pendingSave: PendingSave?
     }
 
     private struct PersistState {
@@ -84,6 +90,7 @@ public final class SettingsStore: @unchecked Sendable {
     private let storageKey: String
     private let migrator: SettingsMigrator
     private let notificationCenter: NotificationCenter
+    private let saveQueue = DispatchQueue(label: "com.trueshine.cursorhalo.settings.save", qos: .utility)
     private let state: OSAllocatedUnfairLock<State>
     private let persistState = OSAllocatedUnfairLock(initialState: PersistState())
     private let notifyState = OSAllocatedUnfairLock(initialState: NotifyState())
@@ -193,6 +200,25 @@ public final class SettingsStore: @unchecked Sendable {
     /// `store.activePreset`, or `store.presets` inside `transform` is safe and will not deadlock.
     @discardableResult
     public func update(_ transform: (inout CursorHaloSettings) -> Void) throws -> CursorHaloSettings {
+        try update(deferSave: false) { settings in
+            transform(&settings)
+            settings = Self.normalize(settings)
+        }
+    }
+
+    /// Applies an effect edit immediately and saves after a pause in edits.
+    /// Call `flushPendingChanges()` when the application terminates.
+    public func updateLiveEffects(_ transform: (inout EffectSettings) -> Void) throws {
+        try update(deferSave: true) { settings in
+            transform(&settings.effects)
+            settings.effects = settings.effects.clamped()
+        }
+    }
+
+    @discardableResult
+    private func update(
+        deferSave: Bool, _ transform: (inout CursorHaloSettings) -> Void
+    ) throws -> CursorHaloSettings {
         while true {
             let (baseSettings, baseGeneration) = try state.withLock { current -> (CursorHaloSettings, UInt64) in
                 try Self.checkFutureVersionGuard(current.futureVersionGuard)
@@ -201,25 +227,56 @@ public final class SettingsStore: @unchecked Sendable {
 
             var copy = baseSettings
             transform(&copy)
-            let normalized = Self.normalize(copy)
-            let encoded = try migrator.encode(normalized, prettyPrinted: false)
+            let updated = copy
+            let encoded = deferSave ? nil : try migrator.encode(updated, prettyPrinted: false)
 
             let commit = try state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void])? in
                 try Self.checkFutureVersionGuard(current.futureVersionGuard)
                 guard current.generation == baseGeneration else {
                     return nil
                 }
-                current.settings = normalized
+                if deferSave, updated.effects == current.settings.effects {
+                    return (current.generation, [])
+                }
+                current.settings = updated
                 current.generation += 1
+                if deferSave {
+                    let generation = current.generation
+                    let work = DispatchWorkItem { [weak self] in
+                        try? self?.flushPendingChanges(expectedGeneration: generation)
+                    }
+                    current.pendingSave?.work.cancel()
+                    current.pendingSave = State.PendingSave(generation: generation, work: work)
+                    saveQueue.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
+                }
                 return (current.generation, Array(current.observers.values))
             }
 
             if let (generation, observers) = commit {
-                persistEncoded(encoded, generation: generation)
-                notify(normalized, generation: generation, observers: observers)
-                return normalized
+                if let encoded { persistEncoded(encoded, generation: generation) }
+                if generation != baseGeneration {
+                    notify(updated, generation: generation, observers: observers)
+                }
+                return updated
             }
         }
+    }
+
+    /// Saves any outstanding live effect edits before returning.
+    public func flushPendingChanges() throws {
+        try flushPendingChanges(expectedGeneration: nil)
+    }
+
+    private func flushPendingChanges(expectedGeneration: UInt64?) throws {
+        let pending = try state.withLock { current -> (CursorHaloSettings, UInt64)? in
+            guard let pending = current.pendingSave,
+                  expectedGeneration == nil || pending.generation == expectedGeneration else { return nil }
+            try Self.checkFutureVersionGuard(current.futureVersionGuard)
+            return (current.settings, current.generation)
+        }
+        guard let (snapshot, generation) = pending else { return }
+        let encoded = try migrator.encode(snapshot, prettyPrinted: false)
+        persistEncoded(encoded, generation: generation)
     }
 
     /// Saves the current in-memory settings to `UserDefaults`.
@@ -236,6 +293,7 @@ public final class SettingsStore: @unchecked Sendable {
     /// Reloads and migrates settings from `UserDefaults`, throwing on decoding or migration failure.
     @discardableResult
     public func reload() throws -> CursorHaloSettings {
+        try flushPendingChanges()
         guard let storedData = userDefaults.data(forKey: storageKey) else {
             let defaults = CursorHaloSettings.default
             let (generation, observers) = state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void]) in
@@ -554,6 +612,11 @@ public final class SettingsStore: @unchecked Sendable {
             guard generation > current.lastPersistedGeneration else { return }
             userDefaults.set(data, forKey: storageKey)
             current.lastPersistedGeneration = generation
+        }
+        state.withLock { current in
+            guard let pending = current.pendingSave, pending.generation <= generation else { return }
+            pending.work.cancel()
+            current.pendingSave = nil
         }
     }
 

@@ -40,6 +40,16 @@ final class SettingsModel {
         }
     }
 
+    func sliderBinding(_ keyPath: WritableKeyPath<EffectSettings, Double>) -> Binding<Double> {
+        Binding {
+            self.settings.effects[keyPath: keyPath]
+        } set: { newValue in
+            self.perform {
+                try self.store.updateLiveEffects { $0[keyPath: keyPath] = newValue }
+            }
+        }
+    }
+
     func applyPreset(_ id: String) {
         perform { try store.applyPreset(id: id) }
     }

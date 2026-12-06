@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var effects: OverlayEffects?
     var monitors: [Any] = []
     var hotkeyErrors: [HotkeyAction: HotkeyError] = [:]
+    private var lastRequestedHotkeys: HotkeyBindings?
     lazy var settingsWindow = SettingsWindowController(store: store, hotkeys: hotkeys)
     var shownTarget: DisplayTargetMode?
     /// 이동은 표시 프레임 간격에 최신 한 건만 반영한다. 간격 안에 몰린 이동만 미뤘다가 한 번 처리하고,
@@ -54,9 +55,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         hotkeys.onTrigger = { [weak self] action in self?.perform(action) }
-        // 관찰자는 스토어를 바꾼 스레드에서 불린다. 최신 값을 메인에서 다시 읽어 반영한다.
+        // 메인에서 설정을 바꾸면 드래그 추적 중에도 그 틱에 반영한다.
         observation = store.addObserver { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.apply() } }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.apply() }
+            } else {
+                DispatchQueue.main.async { self?.apply() }
+            }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
@@ -66,11 +71,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         apply()
     }
 
+    func applicationWillTerminate(_ note: Notification) {
+        try? store.flushPendingChanges()
+    }
+
     /// 스토어의 현재 설정을 화면·단축키에 맞춘다. 몇 번 불려도 결과가 같다.
     func apply() {
-        hotkeyErrors = hotkeys.sync(store.requestedHotkeys)
-        guard store.shouldShowEffects, !targetScreens().isEmpty else { return stop() }
         let settings = store.settings
+        let suspended = store.isSuspended
+        let requested = suspended ? HotkeyBindings() : settings.hotkeys
+        if requested != lastRequestedHotkeys {
+            lastRequestedHotkeys = requested
+            hotkeyErrors = hotkeys.sync(requested)
+        }
+        guard !suspended, settings.showsEffects else {
+            if effects != nil || !monitors.isEmpty { stop() }
+            return
+        }
+        if monitors.isEmpty || settings.displayTarget != shownTarget {
+            guard !targetScreens().isEmpty else { return stop() }
+        }
         if monitors.isEmpty {
             start()
         } else if settings.displayTarget != shownTarget {

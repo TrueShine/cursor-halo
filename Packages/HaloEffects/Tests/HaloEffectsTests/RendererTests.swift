@@ -154,6 +154,32 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(edge.contentsScale, 2)
     }
 
+    @MainActor func testSpotlightSharesLiveGeometryAndKeepsItsTileDuringAppearanceEdits() async throws {
+        let hosts = [makeHost(), makeHost()]
+        let effects = hosts.map { host in
+            let effect = SpotlightEffect(settings: .init(radius: 40, edgeSoftness: 20, fadeDuration: 0), enabled: true)
+            effect.attach(to: host)
+            effect.update(point: CGPoint(x: 140, y: 110), time: 1)
+            return effect
+        }
+        let tiles = try hosts.map { try XCTUnwrap($0.sublayers?.first?.mask?.sublayers?.last) }
+        let initial = try XCTUnwrap(tiles[0].contents) as AnyObject
+        XCTAssertTrue(initial === (try XCTUnwrap(tiles[1].contents) as AnyObject))
+
+        effects[0].settings.darkness = 0.8
+        effects[0].settings.fadeDuration = 0.4
+        XCTAssertTrue(initial === (try XCTUnwrap(tiles[0].contents) as AnyObject))
+        XCTAssertEqual(try alpha(in: hosts[0], at: CGPoint(x: 210, y: 110)), 0.8, accuracy: 0.02)
+
+        effects[0].settings.fadeDuration = 0
+        effects[0].setEnabled(false)
+        effects[0].settings.radius = 80
+        XCTAssertTrue(initial === (try XCTUnwrap(tiles[0].contents) as AnyObject))
+        effects[0].setEnabled(true)
+        XCTAssertFalse(initial === (try XCTUnwrap(tiles[0].contents) as AnyObject))
+        XCTAssertEqual(try alpha(in: hosts[0], at: CGPoint(x: 210, y: 110)), 0, accuracy: 0.01)
+    }
+
     @MainActor func testTrailDrawsBothStylesAndDoesNotBridgeAfterLeavingDisplay() async throws {
         let host = makeHost()
         let effect = TrailEffect(enabled: true)
