@@ -30,5 +30,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
-codesign --force --deep --sign - "$APP"
+# 번들 안에 중첩 코드(프레임워크·헬퍼)가 생기면 --deep 대신 안쪽부터 각각 서명한 뒤 바깥 .app 을 서명한다.
+codesign --force --sign - "$APP"
 echo "$APP"

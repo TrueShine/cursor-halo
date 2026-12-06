@@ -4,18 +4,18 @@ macOS 14(Sonoma) 이상, Apple Silicon·Intel Mac 모두 지원하는 유니버�
 
 ## 1. 다운로드
 
-[Releases](https://github.com/TrueShine/cursor-halo/releases/latest) 페이지에서 `CursorHalo-<버전>.zip`을 받는다.
+[Releases](https://github.com/TrueShine/cursor-halo/releases/latest) 페이지에서 `CursorHalo-0.1.0.zip`처럼 버전이 붙은 zip 파일을 받는다(아래 예시는 0.1.0 기준이니 받은 버전으로 바꿔 쓴다).
 
-받은 파일이 손상되지 않았는지 확인하고 싶으면 같은 페이지의 `CursorHalo-<버전>.zip.sha256`도 받아 같은 폴더에서 확인한다.
+받은 파일이 손상되지 않았는지 확인하고 싶으면 같은 페이지의 `CursorHalo-0.1.0.zip.sha256`도 받아 같은 폴더에서 확인한다.
 
 ```sh
 cd ~/Downloads
-shasum -a 256 -c CursorHalo-<버전>.zip.sha256   # "OK" 가 나오면 정상
+shasum -a 256 -c CursorHalo-0.1.0.zip.sha256   # "OK" 가 나오면 정상
 ```
 
 ## 2. 압축 해제 후 응용 프로그램 폴더로 이동
 
-1. 다운로드 폴더에서 `CursorHalo-<버전>.zip`을 더블클릭하면 `CursorHalo.app`이 생긴다.
+1. 다운로드 폴더에서 `CursorHalo-0.1.0.zip`을 더블클릭하면 `CursorHalo.app`이 생긴다.
 2. `CursorHalo.app`을 Finder 사이드바의 **응용 프로그램** 폴더로 끌어다 놓는다.
 
 ## 3. 첫 실행 — Gatekeeper 경고 해결

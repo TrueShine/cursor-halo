@@ -1,6 +1,6 @@
 name: release
 
-# v* 태그 푸시 → 테스트 → 유니버설 .app (ad-hoc 서명, 비공증) → zip + SHA256 → GitHub 릴리스.
+# vX.Y.Z 태그 푸시 → 테스트 → 유니버설 .app (ad-hoc 서명, 비공증) → zip + SHA256 → GitHub 릴리스.
 # workflow_dispatch 와 릴리스 관련 파일을 바꾸는 PR 은 dry-run: 릴리스 없이 zip 을 아티팩트로만 올린다.
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "dry-run 버전 (비우면 docs/RELEASE_NOTES.md 맨 위 절)"
+        description: "dry-run 버전 X.Y.Z (비우면 docs/RELEASE_NOTES.md 맨 위 절)"
         default: ""
   pull_request:
     paths:
@@ -17,37 +17,61 @@ on:
       - docs/RELEASE_NOTES.md
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact: ${{ steps.version.outputs.artifact }}
     env:
-      RAW_VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '' }}
+      EVENT: ${{ github.event_name }}
+      INPUT_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Version and release notes
+        id: version
         run: |
-          VERSION="${RAW_VERSION#v}"
-          if [ -z "$VERSION" ]; then  # dry-run 기본값: 릴리스 노트 맨 위 버전
-            VERSION="$(sed -n 's/^## v\([^ ]*\).*/\1/p' docs/RELEASE_NOTES.md | head -1)"
+          if [ "$EVENT" = push ]; then
+            # 태그 릴리스는 vX.Y.Z 만 허용한다. 기본 버전 대체 없음.
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::태그 '$GITHUB_REF_NAME' 는 vX.Y.Z 형식이 아니다."
+              exit 1
+            fi
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            # dry-run 만 기본값(릴리스 노트 맨 위 버전)을 쓴다.
+            VERSION="${INPUT_VERSION#v}"
+            [ -n "$VERSION" ] || VERSION="$(sed -n 's/^## v\([^ ]*\).*/\1/p' docs/RELEASE_NOTES.md | head -1)"
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::dry-run 버전 '$VERSION' 는 X.Y.Z 형식이 아니다."
+              exit 1
+            fi
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "ZIP=CursorHalo-$VERSION.zip" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "artifact=CursorHalo-$VERSION-run$GITHUB_RUN_ID-attempt$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           # docs/RELEASE_NOTES.md 의 "## v<버전>" 절만 뽑는다 (다음 "## " 전까지).
+          mkdir -p out
           awk -v h="## v$VERSION" '
             index($0, "## ") == 1 { if (on) exit; on = ($0 == h || index($0, h " ") == 1); next }
-            on' docs/RELEASE_NOTES.md > "$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            on' docs/RELEASE_NOTES.md > out/notes.md
+          if ! grep -q '[^[:space:]]' out/notes.md; then
             echo "::error::docs/RELEASE_NOTES.md 에 '## v$VERSION' 절이 없거나 비어 있다."
             exit 1
           fi
-          cat "$RUNNER_TEMP/notes.md"
+          cat out/notes.md
 
       - name: Environment
         run: |
@@ -69,19 +93,18 @@ jobs:
 
       - name: Zip + SHA256
         run: |
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent build/CursorHalo.app "dist/$ZIP"
-          (cd dist && shasum -a 256 "$ZIP" > "$ZIP.sha256" && cat "$ZIP.sha256")
+          ditto -c -k --sequesterRsrc --keepParent build/CursorHalo.app "out/$ZIP"
+          (cd out && shasum -a 256 "$ZIP" > "$ZIP.sha256" && cat "$ZIP.sha256")
 
       - name: Verify unzipped app (codesign + archs + plist + launch smoke)
         run: |
           CHECK="$RUNNER_TEMP/check"
           rm -rf "$CHECK" && mkdir -p "$CHECK"
-          (cd dist && shasum -a 256 -c "$ZIP.sha256")
-          ditto -x -k "dist/$ZIP" "$CHECK"
+          (cd out && shasum -a 256 -c "$ZIP.sha256")
+          ditto -x -k "out/$ZIP" "$CHECK"
           APP="$CHECK/CursorHalo.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
-          codesign -dv "$APP" 2>&1 | grep -q 'Signature=adhoc'
+          grep -q 'Signature=adhoc' <<<"$(codesign -dv "$APP" 2>&1)"
           ARCHS="$(lipo -archs "$APP/Contents/MacOS/CursorHalo")"
           echo "archs: $ARCHS"
           case "$ARCHS" in *arm64*) ;; *) echo "::error::arm64 없음"; exit 1 ;; esac
@@ -91,32 +114,76 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$PLIST")" = "com.trueshine.cursorhalo"
           test "$(plutil -extract LSUIElement raw "$PLIST")" = "true"
           test "$(plutil -extract LSMinimumSystemVersion raw "$PLIST")" = "14.0"
-          # 실행 스모크: 몇 초 띄워 살아 있는지 확인한 뒤 종료.
+
+          # 실행 스모크: 5초 살아 있어야 하고, 종료는 우리가 보낸 SIGTERM 에 의한 것(143)만 허용한다.
           "$APP/Contents/MacOS/CursorHalo" > "$RUNNER_TEMP/smoke.log" 2>&1 &
           PID=$!
           sleep 5
           if ! kill -0 "$PID" 2>/dev/null; then
-            wait "$PID" || echo "exit status: $?"
+            STATUS=0; wait "$PID" || STATUS=$?
             cat "$RUNNER_TEMP/smoke.log"
-            echo "::error::앱이 5초 안에 종료(크래시)됐다."
+            echo "::error::앱이 5초 안에 스스로 종료됐다 (exit status $STATUS)."
             exit 1
           fi
-          kill "$PID"
-          wait "$PID" 2>/dev/null || true
+          kill -TERM "$PID"
+          STATUS=0; wait "$PID" || STATUS=$?
           cat "$RUNNER_TEMP/smoke.log"
-          echo "launch smoke OK (pid $PID, 5s alive)"
+          if [ "$STATUS" -ne 143 ]; then
+            echo "::error::SIGTERM 종료(143)가 아닌 exit status $STATUS — 종료 중 크래시 의심."
+            exit 1
+          fi
+          echo "launch smoke OK (pid $PID, 5s alive, SIGTERM exit $STATUS)"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CursorHalo-${{ env.VERSION }}-dist
-          path: dist/
+          name: ${{ steps.version.outputs.artifact }}
+          path: out/
+          if-no-files-found: error
 
-      - name: Create GitHub release
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: out
+
+      - name: Create or resume GitHub release
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/$ZIP" "dist/$ZIP.sha256" \
-            --title "Cursor Halo $VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md" \
-            --verify-tag
+          ZIP="CursorHalo-$VERSION.zip"
+          ASSETS="out/$ZIP out/$ZIP.sha256"
+          (cd out && sha256sum -c "$ZIP.sha256")
+
+          if INFO="$(gh release view "$TAG" --json isDraft,assets 2>/dev/null)"; then
+            DRAFT="$(jq -r .isDraft <<<"$INFO")"
+            HAVE="$(jq -r '.assets[].name' <<<"$INFO")"
+            COMPLETE=true
+            for a in "$ZIP" "$ZIP.sha256"; do grep -qxF "$a" <<<"$HAVE" || COMPLETE=false; done
+            if [ "$DRAFT" = false ] && [ "$COMPLETE" = true ]; then
+              # 이미 게시된 릴리스의 바이너리는 바꾸지 않는다 (재실행 no-op).
+              echo "Release $TAG 이미 게시됨 (자산 완비) — no-op."
+              gh release download "$TAG" -p "$ZIP.sha256" -O - || true
+              exit 0
+            fi
+            echo "Release $TAG 재개 (draft=$DRAFT, 자산 완비=$COMPLETE) — 자산 덮어쓰기 후 게시."
+            # shellcheck disable=SC2086
+            gh release upload "$TAG" $ASSETS --clobber
+            gh release edit "$TAG" --title "Cursor Halo $VERSION" --notes-file out/notes.md --draft=false
+          else
+            # 초안으로 만들고 자산을 다 올린 뒤 게시한다. 중간에 실패하면 재실행이 초안을 이어받는다.
+            gh release create "$TAG" --draft --verify-tag \
+              --title "Cursor Halo $VERSION" --notes-file out/notes.md
+            # shellcheck disable=SC2086
+            gh release upload "$TAG" $ASSETS --clobber
+            gh release edit "$TAG" --draft=false
+          fi
+          gh release view "$TAG" --json url,isDraft,assets -q '.url, .isDraft, (.assets[].name)'
