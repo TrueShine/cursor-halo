@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   discover:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       packages: ${{ steps.find.outputs.packages }}
     steps:
@@ -44,7 +44,7 @@ jobs:
   build:
     name: build (${{ matrix.name }})
     needs: discover
-    runs-on: macos-latest
+    runs-on: macos-26
     strategy:
       fail-fast: false
       matrix:
@@ -118,3 +118,21 @@ jobs:
           else:
               print(f"No skipped tests detected for {pkg}.")
           PY
+
+  ci-ok:
+    name: ci-ok
+    needs: [discover, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify all required jobs succeeded
+        env:
+          DISCOVER_RESULT: ${{ needs.discover.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          echo "discover: ${DISCOVER_RESULT}"
+          echo "build: ${BUILD_RESULT}"
+          if [ "${DISCOVER_RESULT}" != "success" ] || [ "${BUILD_RESULT}" != "success" ]; then
+            echo "::error::CI failed (discover=${DISCOVER_RESULT}, build=${BUILD_RESULT})."
+            exit 1
+          fi

@@ -1,6 +1,6 @@
-# M1 통합 검증 — 실행 방법과 체크리스트
+# M1~M3 통합 검증 — 실행 방법과 체크리스트
 
-M1 목표: 앱 본체에 효과 4종(`HaloEffects`)·설정/프리셋/전역 단축키(`HaloSettings`)·설정 창(`HaloSettingsUI`)이 모두 연결된 상태에서, 기능 전반과 Zoom 실사용·CPU를 확인한다.
+목표(`docs/PLAN.md` 6장 M1~M3 범위): 앱 본체에 효과 4종(`HaloEffects`)·설정/프리셋/전역 단축키(`HaloSettings`)·설정 창(`HaloSettingsUI`)이 모두 연결된 상태에서, M1(하이라이트·클릭 물결·설정 창)·M2(스포트라이트·트레일·전역 단축키)·M3(프리셋·멀티 모니터 핫플러그·성능 측정) 기능 전반과 Zoom 실사용을 확인한다.
 
 ## 1. 실행
 
@@ -26,13 +26,13 @@ open build/CursorHalo.app      # 메뉴바에 ◎ 아이콘이 생긴다 (Dock �
 
 ## 2. 자동으로 확인한 것
 
-CI(`.github/workflows/build.yml`)는 PR 및 `main` 푸시마다 macOS 러너에서 루트와 `Packages/*`(자동 탐색: `HaloEffects`, `HaloSettings`, `HaloSettingsUI` 등) 각각의 `swift build -c release`와 `swift test`를 실행한다. WindowServer가 없어 건너뛰는 테스트(`XCTSkip`)는 그대로 유지하며 로그와 요약에 건너뜀 내역이 표시된다.
+CI(`.github/workflows/build.yml`)는 PR 및 `main` 푸시마다 고정 버전 러너(`macos-26`)에서 루트와 `Packages/*`(자동 탐색: `HaloEffects`, `HaloSettings`, `HaloSettingsUI` 등) 각각의 `swift build -c release`와 `swift test`를 실행하고, 최종 결과를 집계 잡(`ci-ok`)으로 모은다. 현재 GitHub Actions `macos-26` 러너에는 가상 디스플레이가 있어 WindowServer 의존 테스트(`HaloEffects`의 `testTransientLayersAreRemovedAfterTheirAnimationsFinish`)도 건너뛰지 않고 실행·통과한다. 다만 WindowServer가 없는 환경에서 `XCTSkip` 등으로 건너뛰는 테스트가 발생하면 실패로 바꾸지 않고 그대로 유지하며, 로그·`::notice::`·Step Summary에 건너뜀 내역이 표시된다.
 
 | 항목 | 결과 | 방법 |
 | --- | --- | --- |
-| CI 빌드·테스트 | 루트 + `Packages/*` 자동 실행 | GitHub Actions `build` 워크플로 (`macos-latest`, `swift build -c release` + `swift test`, skip 로그 표시) |
-| CPU 측정 자동화 | `./scripts/measure-cpu.sh` 검증 완료 (현재 `main` 기준 정지 0.0 % / 120Hz 이동 평균 6.5 %) | `.app` 실행 후 정지 10초 1회 + 120Hz 합성 마우스 이동 10초 3회(`ps -o cputime=`) 표 출력 |
-| M1 통합 후 CPU 기준치 | 통합 머지 후 재측정 필요 | 앱 연결·설정 창 머지 후 `./scripts/measure-cpu.sh --build` 실행 결과를 아래 ⑫에 기록 |
+| CI 빌드·테스트 | 루트 + `Packages/*` 자동 실행, `ci-ok` 집계 | GitHub Actions `build` 워크플로 (`macos-26`, `swift build -c release` + `swift test`, skip 감지·요약) |
+| CPU 측정 자동화 | `./scripts/measure-cpu.sh` 검증 완료 (현재 `main` 기준 정지 0.0 % / 120Hz 이동 약 5.4~12.8 % — 환경·부하에 따라 편차 큼: M0 5.4~5.9 %, 작성자 6.4~6.5 %, 리뷰어 7.5~12.8 % 평균 10.6 %) | `.app` 실행 후 정지 10초 1회 + 120Hz 합성 마우스 이동 10초 3회(`ps -o cputime=`) 표 출력. 실행 전 `AXIsProcessTrusted()` 및 커서 이동 점검 |
+| M1~M3 통합 후 CPU 기준치 | 통합 머지 후 재측정 필요 | 앱 연결·설정 창 머지 후 `./scripts/measure-cpu.sh --build` 실행 결과를 아래 ⑬에 기록 |
 
 ## 3. 자동으로 확인 못 한 것 — 오너가 직접 확인
 
@@ -49,10 +49,11 @@ CI(`.github/workflows/build.yml`)는 PR 및 `main` 푸시마다 macOS 러너에�
 | ⑦ | 클릭 통과·다른 Space·전체화면 앱 위 | Finder 더블클릭·텍스트 드래그·우클릭 메뉴 통과 확인. Mission Control 다른 Space(`⌃→`)와 전체화면 앱(`⌃⌘F`, 브라우저·Keynote/PPT) 위에서 4종 효과가 모두 정상 표시되는지 | ☐ |
 | ⑧ | **Zoom 화면 전체 공유** | Zoom 회의에서 `공유 > 화면(Desktop/Screen)` 전체 공유 → 상대 참가자(또는 보조 기기)에게 하이라이트·클릭 물결·스포트라이트·트레일이 모두 보이는지. 발표 흐름(`⌃⌥2` → `⌃⌥S` → `⌃⌥A`)과 Zoom 공유 툴바·주석 충돌 여부 확인 | ☐ |
 | ⑨ | Zoom 특정 앱 창 공유 안내 | `공유 > 특정 앱 창` 공유 시 오버레이가 안 보이는지(예상 동작), 설정 창 일반 탭의 "화면 전체 공유를 쓰세요" 안내 문구가 명확한지 | ☐ |
-| ⑩ | **멀티 모니터** | 커서를 모니터 경계로 넘길 때 하이라이트·클릭 물결·스포트라이트·트레일이 잘리지 않고 양쪽 화면에 자연스럽게 이어지는지, 보조 모니터 클릭 위치가 정확한지. 실행 중 외부 모니터를 뽑았다 꽂아도 크래시·잔상 없이 새 배치로 동작하는지 | ☐ |
-| ⑪ | **메뉴바 아이콘 위** | 커서를 Cursor Halo 메뉴바 아이콘 위로 올리고 클릭 → 효과가 따라오고 물결이 나는지, 메뉴를 닫은 뒤 효과가 커서 위치로 즉시 돌아오는지 | ☐ |
-| ⑫ | **CPU (자동 스크립트 + 실사용)** | 아래 `./scripts/measure-cpu.sh`로 기본 상태(하이라이트+물결) 측정 후, 스포트라이트·트레일 켠 상태에서 `--reuse-running`으로 재측정. 활성 상태 보기에서 정지 ≈ 0 %, 이동 체감 확인 | 기본: 정지 __ % / 이동 __ %<br>전체 효과: 정지 __ % / 이동 __ % |
-| ⑬ | 끄기/켜기·종료 | `⌃⌥A` 또는 메뉴 `전체 켜기` 해제 시 모든 효과가 즉시 사라지고 다시 켜면 복귀, `종료 (⌘Q)` 후 화면 잔상·백그라운드 프로세스 없음 | ☐ |
+| ⑩ | Zoom 화면 캡처 모드별 | Zoom 설정 > 공유 화면 > 고급 > 화면 캡처 모드를 `자동` / `창 필터링` / `고급 캡처`로 바꿔 ⑧ 반복 (M0 ⑨ 항목) | 자동 ☐ 창 필터링 ☐ 고급 ☐ |
+| ⑪ | **멀티 모니터** | 커서를 모니터 경계로 넘길 때 하이라이트·클릭 물결·스포트라이트·트레일이 잘리지 않고 양쪽 화면에 자연스럽게 이어지는지, 보조 모니터 클릭 위치가 정확한지. 실행 중 외부 모니터를 뽑았다 꽂아도 크래시·잔상 없이 새 배치로 동작하는지 | ☐ |
+| ⑫ | **메뉴바 아이콘 위** | 커서를 Cursor Halo 메뉴바 아이콘 위로 올리고 클릭 → 효과가 따라오고 물결이 나는지, 메뉴를 닫은 뒤 효과가 커서 위치로 즉시 돌아오는지 | ☐ |
+| ⑬ | **CPU (자동 스크립트 + 실사용)** | 아래 `./scripts/measure-cpu.sh`로 기본 상태(하이라이트+물결) 측정 후, 스포트라이트·트레일 켠 상태에서 `--reuse-running`으로 재측정. `docs/PLAN.md` 목표: 정지 약 0 %, 이동 시 Apple Silicon 기준 **5 % 미만**(실측 후 목표 조정; 측정 편차가 크므로 범위로 기록). 활성 상태 보기 실사용 체감도 함께 확인 | 기본: 정지 __ % / 이동 __~__ %<br>전체 효과: 정지 __ % / 이동 __~__ % |
+| ⑭ | 끄기/켜기·종료 | `⌃⌥A` 또는 메뉴 `전체 켜기` 해제 시 모든 효과가 즉시 사라지고 다시 켜면 복귀, `종료 (⌘Q)` 후 화면 잔상·백그라운드 프로세스 없음 | ☐ |
 
 CPU 자동 측정 (정지 10초 1회 + 120Hz 합성 마우스 이동 10초 3회, M0 방식 기준):
 
@@ -63,6 +64,8 @@ CPU 자동 측정 (정지 10초 1회 + 120Hz 합성 마우스 이동 10초 3회,
 # 2) 이미 띄워 둔 앱에서 스포트라이트·트레일 등을 켠 상태로 측정
 ./scripts/measure-cpu.sh --reuse-running
 ```
+
+> 참고: 합성 마우스 이벤트(`CGEventPost`) 전송에는 스크립트를 실행하는 **터미널 앱**의 손쉬운 사용 권한이 필요하다(Cursor Halo 앱 자체에는 권한이 필요 없다). 권한이 없거나 이벤트가 무시되면 스크립트가 오류로 종료한다.
 
 ## 4. Sonoma 14
 

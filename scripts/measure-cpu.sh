@@ -146,6 +146,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 cat > "$MOVER_SRC" <<'EOF'
+#include <ApplicationServices/ApplicationServices.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <mach/mach_time.h>
@@ -153,6 +154,7 @@ cat > "$MOVER_SRC" <<'EOF'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static double monotonic_seconds(void) {
     static mach_timebase_info_data_t tb = {0, 0};
@@ -183,10 +185,62 @@ static CGPoint current_cursor_location(void) {
     return pt;
 }
 
+static void print_accessibility_guidance(void) {
+    fprintf(
+        stderr,
+        "안내: 합성 마우스 이벤트(CGEventPost) 전송에는 이 스크립트를 실행하는 터미널 앱의 "
+        "손쉬운 사용(Accessibility) 권한이 필요합니다.\n"
+        "      (Cursor Halo 앱 자체에는 권한이 필요하지 않습니다.)\n"
+        "      시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 터미널 앱을 허용한 뒤 다시 실행하세요.\n"
+    );
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: mouse_mover <now|pos|move X Y|circle SEC HZ>\n");
+        fprintf(stderr, "usage: mouse_mover <check|now|pos|move X Y|circle SEC HZ>\n");
         return 2;
+    }
+
+    if (strcmp(argv[1], "check") == 0) {
+        CGRect bounds = CGDisplayBounds(CGMainDisplayID());
+        if (bounds.size.width <= 0.0 || bounds.size.height <= 0.0) {
+            fprintf(stderr, "오류: 활성 디스플레이(WindowServer)가 없어 합성 마우스 이동을 실행할 수 없습니다.\n");
+            return 1;
+        }
+        if (!AXIsProcessTrusted()) {
+            fprintf(stderr, "오류: 현재 프로세스에 손쉬운 사용(Accessibility) 권한이 없어 CGEventPost가 무시됩니다.\n");
+            print_accessibility_guidance();
+            return 1;
+        }
+
+        CGPoint before = current_cursor_location();
+        double dx = (before.x + 12.0 < bounds.origin.x + bounds.size.width - 10.0) ? 12.0 : -12.0;
+        double dy = (before.y + 12.0 < bounds.origin.y + bounds.size.height - 10.0) ? 12.0 : -12.0;
+        double target_x = before.x + dx;
+        double target_y = before.y + dy;
+        if (target_x < bounds.origin.x + 10.0 || target_x > bounds.origin.x + bounds.size.width - 10.0) {
+            target_x = bounds.origin.x + bounds.size.width * 0.5;
+        }
+        if (target_y < bounds.origin.y + 10.0 || target_y > bounds.origin.y + bounds.size.height - 10.0) {
+            target_y = bounds.origin.y + bounds.size.height * 0.5;
+        }
+
+        post_move(target_x, target_y);
+        usleep(50000);
+        CGPoint after = current_cursor_location();
+        post_move(before.x, before.y);
+
+        double moved = hypot(after.x - before.x, after.y - before.y);
+        if (moved < 2.0) {
+            fprintf(
+                stderr,
+                "오류: 합성 마우스 이동 사전 점검 실패 (CGEventPost 후 커서 이동 %.2fpt — 이벤트가 무시됨).\n",
+                moved
+            );
+            print_accessibility_guidance();
+            return 1;
+        }
+        return 0;
     }
 
     if (strcmp(argv[1], "now") == 0) {
@@ -230,6 +284,13 @@ int main(int argc, char **argv) {
         double ticks_per_sec = 1e9 / ns_per_tick;
 
         long total_events = (long)llround(duration * hz);
+        long sample_stride = total_events / 5;
+        if (sample_stride < 1) sample_stride = 1;
+
+        CGPoint first_sample = current_cursor_location();
+        double min_x = first_sample.x, max_x = first_sample.x;
+        double min_y = first_sample.y, max_y = first_sample.y;
+
         uint64_t start = mach_absolute_time();
         double period_ticks = ticks_per_sec / hz;
 
@@ -241,9 +302,34 @@ int main(int argc, char **argv) {
 
             uint64_t next_tick = start + (uint64_t)llround((double)(i + 1) * period_ticks);
             mach_wait_until(next_tick);
+
+            if ((i + 1) % sample_stride == 0) {
+                CGPoint cur = current_cursor_location();
+                if (cur.x < min_x) min_x = cur.x;
+                if (cur.x > max_x) max_x = cur.x;
+                if (cur.y < min_y) min_y = cur.y;
+                if (cur.y > max_y) max_y = cur.y;
+            }
         }
 
         uint64_t end = mach_absolute_time();
+        CGPoint final_pt = current_cursor_location();
+        if (final_pt.x < min_x) min_x = final_pt.x;
+        if (final_pt.x > max_x) max_x = final_pt.x;
+        if (final_pt.y < min_y) min_y = final_pt.y;
+        if (final_pt.y > max_y) max_y = final_pt.y;
+
+        double spread = hypot(max_x - min_x, max_y - min_y);
+        if (spread < 5.0) {
+            fprintf(
+                stderr,
+                "오류: 합성 마우스 이동 구간에서 실제 커서 이동이 감지되지 않았습니다 (이동 범위 %.2fpt).\n",
+                spread
+            );
+            print_accessibility_guidance();
+            return 1;
+        }
+
         double elapsed = ((double)(end - start) * ns_per_tick) / 1e9;
         printf("%ld %.4f\n", total_events, elapsed);
         return 0;
@@ -254,7 +340,10 @@ int main(int argc, char **argv) {
 }
 EOF
 
-clang -O2 -Wall -Wextra -framework CoreGraphics -framework CoreFoundation -lm "$MOVER_SRC" -o "$MOVER_BIN"
+clang -O2 -Wall -Wextra -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation -lm "$MOVER_SRC" -o "$MOVER_BIN"
+
+# Pre-flight: verify active display, Accessibility permission, and actual CGEventPost delivery
+"$MOVER_BIN" check
 
 # Convert ps cputime (M:SS.cc, MM:SS.cc, H:MM:SS.cc, or D-HH:MM:SS.cc) to seconds.
 read_cputime_sec() {
@@ -343,7 +432,8 @@ else
 fi
 
 # Save initial cursor location to restore on exit
-read -r ORIG_X ORIG_Y < <("$MOVER_BIN" pos)
+ORIG_POS="$("$MOVER_BIN" pos)"
+read -r ORIG_X ORIG_Y <<< "$ORIG_POS"
 
 echo "[준비] 안정화 대기 (${WARMUP_SECONDS}초)..." >&2
 sleep "$WARMUP_SECONDS"
@@ -369,7 +459,8 @@ declare -a MOVE_CPU_PCT_ARR=()
 for i in $(seq 1 "$RUNS"); do
   echo "[측정] ${HZ}Hz 합성 마우스 이동 #${i}/${RUNS} (${MOVE_SECONDS}초)..." >&2
   M_C0="$(read_cputime_sec "$PID")"
-  read -r EVENTS ELAPSED < <("$MOVER_BIN" circle "$MOVE_SECONDS" "$HZ")
+  MOVE_OUT="$("$MOVER_BIN" circle "$MOVE_SECONDS" "$HZ")"
+  read -r EVENTS ELAPSED <<< "$MOVE_OUT"
   M_C1="$(read_cputime_sec "$PID")"
 
   CPU_DELTA="$(awk -v a="$M_C0" -v b="$M_C1" 'BEGIN { printf "%.2f", b - a }')"
