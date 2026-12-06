@@ -115,6 +115,8 @@ token.cancel()
 
 > **주의 (`isWriteBlockedForFutureVersion`)**: 앱 다운그레이드 등으로 저장된 설정의 `schemaVersion`이 현재 버전보다 높으면, `SettingsStore`는 원본 데이터를 `lastBackupKey`에 백업하고 기존 설정 유실을 막기 위해 쓰기를 차단합니다(`store.isWriteBlockedForFutureVersion == true`, 쓰기 시 `SettingsStoreError.futureVersionProtected` 반환). 앱은 시작 시 이 상태를 확인해 사용자에게 **"더 최신 버전에서 저장된 설정이 있어 변경 내용이 저장되지 않는다"**는 안내와 함께 앱 업데이트 또는 명시적 초기화(`try store.resetToDefaults()`) / JSON 가져오기(`try store.importJSONData(_:)`) 선택지를 표시해야 합니다.
 
+`SettingsStore`는 한 프로세스에서 `storageKey`별로 지연 저장의 스키마 확인과 쓰기를 직렬화합니다. `UserDefaults`에서 쓰기 도메인 이름을 확인하는 공개 API가 없으므로, 도메인이 달라도 같은 `storageKey`를 쓰면 잠금을 공유합니다. 동기 `UserDefaults` 관찰자가 다른 스레드의 저장을 기다려야 한다면 두 저장소에 서로 다른 `storageKey`를 사용하세요.
+
 ### 전역 단축키 연결 및 충돌 처리
 
 ```swift

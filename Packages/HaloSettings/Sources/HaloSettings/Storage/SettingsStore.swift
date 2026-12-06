@@ -88,9 +88,12 @@ public final class SettingsStore: @unchecked Sendable {
     private let notificationCenter: NotificationCenter
     private let saveQueue = DispatchQueue(label: "com.trueshine.cursorhalo.settings.save", qos: .utility)
     private let state: OSAllocatedUnfairLock<State>
-    // Serialize the stored-version check and writes across stores. A synchronous defaults
-    // observer can save again on the thread already holding this lock.
-    private static let persistenceLock = NSRecursiveLock()
+    // UserDefaults instances for the same domain share a lock by storage key. The registry
+    // lock is used only when stores are created or released, outside defaults callbacks.
+    private static let persistenceLocks = OSAllocatedUnfairLock(
+        initialState: [String: (lock: NSRecursiveLock, stores: Int)]()
+    )
+    private let persistenceLock: NSRecursiveLock
     private var lastPersistedGeneration: UInt64 = 0
     private let notifyState = OSAllocatedUnfairLock(initialState: NotifyState())
 
@@ -113,6 +116,12 @@ public final class SettingsStore: @unchecked Sendable {
         self.storageKey = storageKey
         self.migrator = migrator
         self.notificationCenter = notificationCenter
+        self.persistenceLock = Self.persistenceLocks.withLock { locks in
+            var entry = locks[storageKey] ?? (lock: NSRecursiveLock(), stores: 0)
+            entry.stores += 1
+            locks[storageKey] = entry
+            return entry.lock
+        }
 
         var initialSettings = CursorHaloSettings.default
         var loadError: Error?
@@ -148,6 +157,16 @@ public final class SettingsStore: @unchecked Sendable {
 
         if shouldPersistMigrated, let encoded = try? migrator.encode(initialSettings, prettyPrinted: false) {
             persistEncoded(encoded, generation: initialGen)
+        }
+    }
+
+    deinit {
+        Self.persistenceLocks.withLock { locks in
+            if locks[storageKey]?.stores == 1 {
+                locks.removeValue(forKey: storageKey)
+            } else {
+                locks[storageKey]?.stores -= 1
+            }
         }
     }
 
@@ -610,7 +629,9 @@ public final class SettingsStore: @unchecked Sendable {
         generation: UInt64,
         checkingStoredVersion: Bool = false
     ) -> FutureVersionGuard? {
-        let future = Self.persistenceLock.withLock { () -> FutureVersionGuard? in
+        // Keep the stored-version check and write contiguous for this key. The recursive
+        // lock also lets a synchronous defaults observer save again on this thread.
+        let future = persistenceLock.withLock { () -> FutureVersionGuard? in
             guard generation > lastPersistedGeneration else { return nil }
             if checkingStoredVersion,
                let storedData = userDefaults.data(forKey: storageKey),

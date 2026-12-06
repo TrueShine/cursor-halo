@@ -48,6 +48,43 @@ struct SettingsStoreTests {
         #expect(defaults.data(forKey: "outer") == outerData)
     }
 
+    @Test(arguments: [true, false])
+    func synchronousDefaultsObserverCanWaitForAnotherKey(sameDomain: Bool) throws {
+        let (outerDefaults, outerSuite) = makeIsolatedDefaults()
+        let innerSuite = sameDomain ? outerSuite : "\(outerSuite).peer"
+        let outerKey = "outer-\(UUID())"
+        let innerKey = "inner-\(UUID())"
+        let innerDefaults = try #require(UserDefaults(suiteName: innerSuite))
+        defer {
+            outerDefaults.removePersistentDomain(forName: outerSuite)
+            if !sameDomain { innerDefaults.removePersistentDomain(forName: innerSuite) }
+        }
+        let outer = SettingsStore(userDefaults: outerDefaults, storageKey: outerKey)
+        let inner = SettingsStore(userDefaults: innerDefaults, storageKey: innerKey)
+        let writerQueue = DispatchQueue(label: "HaloSettingsTests.defaultsWriter")
+        let writer = DispatchGroup()
+        var callbackCount = 0
+        let observer = DefaultsObserver {
+            callbackCount += 1
+            writerQueue.async(group: writer) {
+                #expect(throws: Never.self) { try inner.save() }
+            }
+            #expect(writer.wait(timeout: .now() + .seconds(2)) == .success)
+        }
+        outerDefaults.addObserver(observer, forKeyPath: outerKey, options: [.new], context: nil)
+        defer { outerDefaults.removeObserver(observer, forKeyPath: outerKey) }
+
+        try outer.save()
+
+        // Drain the writer before removing either domain, including when the callback timed out.
+        try #require(writer.wait(timeout: .now() + .seconds(2)) == .success)
+        #expect(callbackCount == 1)
+        let outerData = try outer.exportJSONData(prettyPrinted: false)
+        let innerData = try inner.exportJSONData(prettyPrinted: false)
+        #expect(outerDefaults.data(forKey: outerKey) == outerData)
+        #expect(innerDefaults.data(forKey: innerKey) == innerData)
+    }
+
     @Test func concurrentLiveFlushAndFutureSaveToSameKeyPreserveFutureData() throws {
         for _ in 0..<20 {
             let (defaults, suite) = makeIsolatedDefaults()
