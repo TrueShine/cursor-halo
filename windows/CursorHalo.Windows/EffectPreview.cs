@@ -112,6 +112,8 @@ internal sealed class EffectPreview : DockPanel
     private sealed class PreviewCanvas(PreviewKind kind) : FrameworkElement
     {
         private const double MotionLength = 1.1;
+        // The ripple pointer crosses the path in RipplePath seconds; each click lands where the pointer is at that time.
+        private const double RipplePath = .94, LeftClick = .29, RightClick = .71;
         private static readonly Geometry Pointer = MakePointer();
         private EffectSettings sample = new();
         private double? elapsed;
@@ -120,7 +122,7 @@ internal sealed class EffectPreview : DockPanel
         internal double PlaybackLength => kind switch
         {
             PreviewKind.Highlight when sample.Highlight.IdleFade => MotionLength + IdleDelay + sample.Highlight.FadeDuration,
-            PreviewKind.Ripple => .68 + sample.Ripple.Duration,
+            PreviewKind.Ripple => RightClick * RipplePath + sample.Ripple.Duration,
             PreviewKind.Spotlight => Math.Max(MotionLength, sample.Spotlight.FadeDuration) + sample.Spotlight.FadeDuration,
             PreviewKind.Trail => MotionLength + sample.Trail.Lifetime,
             _ => MotionLength
@@ -182,12 +184,12 @@ internal sealed class EffectPreview : DockPanel
             {
                 case PreviewKind.Ripple:
                     {
-                        const double left = .14;
-                        double right = elapsed is null ? left + .001 : .68;
+                        const double left = LeftClick * RipplePath;
+                        double right = elapsed is null ? left + .001 : RightClick * RipplePath;
                         double now = elapsed ?? right + .27 * sample.Ripple.Duration;
-                        if (now >= left) scene.Sample(Motion(bounds, .29), left, .28, ClickButtons.Left);
-                        if (now >= right) scene.Sample(Motion(bounds, .71), right, .28, ClickButtons.Right);
-                        scene.Sample(Motion(bounds, elapsed is null ? .71 : Math.Min(now / .94, 1)), now, .28);
+                        if (now >= left) scene.Sample(Motion(bounds, LeftClick), left, .28, ClickButtons.Left);
+                        if (now >= right) scene.Sample(Motion(bounds, RightClick), right, .28, ClickButtons.Right);
+                        scene.Sample(Motion(bounds, elapsed is null ? RightClick : Math.Min(now / RipplePath, 1)), now, .28);
                         return now;
                     }
                 case PreviewKind.Spotlight:
