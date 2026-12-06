@@ -10,11 +10,11 @@ internal sealed class ShortcutRegistrar(nint window) : IDisposable
 {
     private readonly Dictionary<ShortcutAction, Shortcut> registered = new();
 
-    internal string? Start(AppSettings settings)
+    internal string? RetryUnavailable(AppSettings settings)
     {
         foreach (var (action, shortcut) in settings.Shortcuts)
         {
-            if (shortcut is null) continue;
+            if (shortcut is null || IsRegistered(action)) continue;
             try { Register(action, shortcut); }
             catch (Win32Exception) { /* Report unavailable bindings after trying the other actions. */ }
         }
@@ -23,7 +23,7 @@ internal sealed class ShortcutRegistrar(nint window) : IDisposable
 
     internal bool IsRegistered(ShortcutAction action) => registered.ContainsKey(action);
 
-    internal string? Warning(AppSettings settings)
+    private string? Warning(AppSettings settings)
     {
         string[] unavailable = settings.Shortcuts.Where(pair => pair.Value is not null && !IsRegistered(pair.Key))
             .Select(pair => pair.Value!.ToString()).ToArray();

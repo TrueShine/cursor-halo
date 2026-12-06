@@ -35,10 +35,25 @@ internal static class DesktopChecks
                 handle = overlay.Handle;
                 var settings = new AppSettings
                 {
-                    Shortcuts = new() { [ShortcutAction.ToggleEffects] = new(ShortcutModifiers.Control | ShortcutModifiers.Shift, 0x82) }
+                    Shortcuts = new()
+                    {
+                        [ShortcutAction.ToggleEffects] = new(ShortcutModifiers.Control | ShortcutModifiers.Shift, 0x82),
+                        [ShortcutAction.ToggleTrail] = new(ShortcutModifiers.Control | ShortcutModifiers.Shift, 0x83)
+                    }
                 };
-                Check(registrar.Start(settings) is null && registrar.IsRegistered(ShortcutAction.ToggleEffects),
-                    "The global shortcut should register and be available after restart.");
+                using (var blocker = new ShortcutRegistrar(target.Handle))
+                {
+                    var blocked = new AppSettings
+                    {
+                        Shortcuts = new() { [ShortcutAction.ToggleEffects] = settings.Shortcuts[ShortcutAction.ToggleEffects] }
+                    };
+                    Check(blocker.RetryUnavailable(blocked) is null && registrar.RetryUnavailable(settings) is not null &&
+                        !registrar.IsRegistered(ShortcutAction.ToggleEffects) && registrar.IsRegistered(ShortcutAction.ToggleTrail),
+                        "A shortcut conflict should leave the other shortcut registered.");
+                }
+                Check(registrar.RetryUnavailable(settings) is null && registrar.IsRegistered(ShortcutAction.ToggleEffects) &&
+                    registrar.IsRegistered(ShortcutAction.ToggleTrail),
+                    "An unchanged shortcut should recover once released, including after an app restart.");
                 Check(GetWindowRect(handle, out PixelRect bounds) && bounds.Equals(display.Bounds),
                     "The native overlay should match physical monitor bounds.");
                 const int layered = 0x00080000;

@@ -30,7 +30,7 @@ internal sealed class UserSettings
             Current = new AppSettings();
             loadError = $"Saved settings could not be loaded. Apply and save in Settings to replace them. {error.Message}";
         }
-        StartupWarning = CombineWarnings(loadError, shortcuts.Start(Current));
+        StartupWarning = CombineWarnings(loadError, shortcuts.RetryUnavailable(Current));
     }
 
     internal string? Apply(AppSettings next) => Apply(next, replaceUnreadable: true);
@@ -64,7 +64,7 @@ internal sealed class UserSettings
         }
         Current = next;
         loadError = null;
-        StartupWarning = shortcuts.Warning(next);
+        StartupWarning = shortcuts.RetryUnavailable(next);
         Applied?.Invoke(next);
         return null;
     }
