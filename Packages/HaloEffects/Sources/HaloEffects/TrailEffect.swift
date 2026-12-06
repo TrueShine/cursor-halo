@@ -31,6 +31,8 @@ import QuartzCore
     private var sequence: CGFloat = 0
     private var buffer = TrailPointBuffer()
     private var baseColor = CGColor(srgbRed: 1, green: 45/255, blue: 146/255, alpha: 1)
+    private var palette: TrailPalette?
+    private var palettePeriod: TimeInterval = 1.5
     private var lifetime: TimeInterval = 0.6
     private var interval: TimeInterval = 1 / 60
     private var width: CGFloat = 8
@@ -79,7 +81,8 @@ import QuartzCore
         let isLine = settings.style == .line
         if isLine, mark.start == nil { return }
 
-        let color = settings.rainbow ? rainbowColor(phase: time.truncatingRemainder(dividingBy: 1.5) / 1.5) : baseColor
+        let color = palette?.color(at: time.truncatingRemainder(dividingBy: palettePeriod) / palettePeriod)
+            ?? baseColor
         guard color.alpha > 0 else { return }
 
         let now = surface.layer.convertTime(CACurrentMediaTime(), from: nil)
@@ -122,6 +125,13 @@ import QuartzCore
         }
         opacity = clamped(settings.opacity, to: 0...1, fallback: 0.8)
         baseColor = HexColor.parse(settings.colorHex) ?? CGColor(srgbRed: 1, green: 45/255, blue: 146/255, alpha: 1)
+        if let preset = settings.gradientPreset {
+            palette = TrailPalette.gradient(preset)
+            palettePeriod = lifetime
+        } else {
+            palette = settings.rainbow ? .rainbow : nil
+            palettePeriod = 1.5
+        }
         fade.fromValue = opacity
         fade.duration = lifetime
         drift.duration = lifetime
