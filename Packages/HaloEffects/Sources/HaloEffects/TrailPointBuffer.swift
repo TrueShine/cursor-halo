@@ -25,7 +25,8 @@ struct TrailPointBuffer {
         var start: CGPoint?
         if let lastEmission {
             let elapsed = time - lastEmission.time
-            guard elapsed >= interval else { return nil }
+            // A sample exactly on the rate boundary can round down after subtraction.
+            guard elapsed > 0, elapsed + max(time.ulp, lastEmission.time.ulp) >= interval else { return nil }
             if elapsed < lifetime {
                 guard point != lastEmission.point else { return nil }
                 start = lastEmission.point

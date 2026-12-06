@@ -24,10 +24,16 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(fade.toValue as? Int, 0)
         effect.update(point: point, time: 23)
         XCTAssertEqual(shape.animation(forKey: "idleFade")?.beginTime, fade.beginTime)
+        effect.handleClick(button: .left, point: point)
+        XCTAssertGreaterThan(try XCTUnwrap(shape.animation(forKey: "idleFade")).beginTime, fade.beginTime)
 
         effect.settings.shape = .disc
         XCTAssertEqual(shape.path?.boundingBoxOfPath.width, 56)
         XCTAssertNotNil(shape.fillColor)
+        effect.settings.idleFadeDelay = nil
+        effect.update(point: CGPoint(x: 45, y: 70), time: 24)
+        XCTAssertEqual(shape.opacity, 0.35)
+        XCTAssertNil(shape.animationKeys())
         effect.setEnabled(false)
         XCTAssertTrue(shape.isHidden)
         XCTAssertNil(shape.animation(forKey: "idleFade"))
@@ -74,20 +80,22 @@ final class RendererTests: XCTestCase {
 
         effect.setEnabled(true)
         let mask = try XCTUnwrap(surface.mask)
-        let outside = try XCTUnwrap(mask.sublayers?.first as? CAShapeLayer)
-        let path = try XCTUnwrap(outside.path)
-        XCTAssertFalse(path.contains(CGPoint(x: 80, y: 50), using: .evenOdd))
-        XCTAssertTrue(path.contains(CGPoint(x: 100, y: 50), using: .evenOdd))
+        let tile = try XCTUnwrap(mask.sublayers?.last)
+        let hardCutout = try XCTUnwrap(tile.sublayers?.first as? CAShapeLayer)
+        let path = try XCTUnwrap(hardCutout.path)
+        XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 80, y: 50)), 0, accuracy: 0.01)
+        XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 100, y: 50)), 0.6, accuracy: 0.02)
         XCTAssertEqual(surface.backgroundColor?.alpha ?? 0, 0.6, accuracy: 0.01)
+        effect.update(point: CGPoint(x: 51.25, y: 50.5), time: 1.5)
+        XCTAssertTrue(path === hardCutout.path)
 
         effect.settings.edgeSoftness = 12
-        let edge = try XCTUnwrap(mask.sublayers?.last)
-        let gradient = try XCTUnwrap(edge.contents) as AnyObject
+        let gradient = try XCTUnwrap(tile.contents) as AnyObject
         XCTAssertEqual(CFGetTypeID(gradient), CGImage.typeID)
-        XCTAssertFalse(edge.isHidden)
+        XCTAssertTrue(hardCutout.isHidden)
         effect.update(point: CGPoint(x: 80, y: 50), time: 2)
-        XCTAssertTrue(gradient === (try XCTUnwrap(edge.contents) as AnyObject))
-        XCTAssertEqual(edge.position, CGPoint(x: 80, y: 50))
+        XCTAssertTrue(gradient === (try XCTUnwrap(tile.contents) as AnyObject))
+        XCTAssertEqual(tile.position, CGPoint(x: 80, y: 50))
 
         host.bounds.size.width = 400
         effect.attach(to: host)
@@ -106,7 +114,6 @@ final class RendererTests: XCTestCase {
         effect.update(point: point, time: 1)
         let surface = try XCTUnwrap(host.sublayers?.first)
         let mask = try XCTUnwrap(surface.mask)
-        let outside = try XCTUnwrap(mask.sublayers?.first as? CAShapeLayer)
         host.layoutIfNeeded()
 
         CATransaction.begin()
@@ -117,7 +124,7 @@ final class RendererTests: XCTestCase {
 
         XCTAssertEqual(surface.bounds.size, CGSize(width: 400, height: 300))
         XCTAssertEqual(mask.bounds.size, surface.bounds.size)
-        XCTAssertFalse(try XCTUnwrap(outside.path).contains(point, using: .evenOdd))
+        XCTAssertEqual(try alpha(in: host, at: point), 0, accuracy: 0.01)
         XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 399, y: 299)), 0.6, accuracy: 0.02)
 
         effect.setEnabled(false)
@@ -129,7 +136,7 @@ final class RendererTests: XCTestCase {
         CATransaction.commit()
 
         XCTAssertEqual(mask.bounds.size, CGSize(width: 480, height: 350))
-        XCTAssertTrue(try XCTUnwrap(outside.path).contains(CGPoint(x: 479, y: 349), using: .evenOdd))
+        XCTAssertEqual(try alpha(in: mask, at: CGPoint(x: 479, y: 349)), 1, accuracy: 0.02)
     }
 
     @MainActor func testSpotlightRebuildsLargeGradientAtTheOverlayScale() async throws {
@@ -156,8 +163,9 @@ final class RendererTests: XCTestCase {
         XCTAssertTrue(surface.sublayers?.isEmpty ?? true)
         effect.update(point: CGPoint(x: 15, y: 25), time: 1.05)
         let segment = try XCTUnwrap(surface.sublayers?.first as? CAShapeLayer)
-        XCTAssertEqual(segment.lineWidth, 8)
-        XCTAssertEqual(segment.path?.boundingBoxOfPath.width, 5)
+        XCTAssertEqual(segment.bounds.size, CGSize(width: 13, height: 8))
+        XCTAssertEqual(segment.cornerRadius, 4)
+        XCTAssertNil(segment.path)
 
         effect.clearCursor()
         effect.update(point: CGPoint(x: 100, y: 25), time: 1.1)
@@ -184,7 +192,7 @@ final class RendererTests: XCTestCase {
         effect.settings.lineWidth = 12
         effect.update(point: CGPoint(x: 15, y: 20), time: 1.05)
         let original = try XCTUnwrap(surface.sublayers?.first as? CAShapeLayer)
-        XCTAssertEqual(original.lineWidth, 12)
+        XCTAssertEqual(original.bounds.height, 12)
 
         effect.settings.lineWidth = 18
         effect.settings.colorHex = "#123456"
@@ -192,9 +200,73 @@ final class RendererTests: XCTestCase {
         let marks = try XCTUnwrap(surface.sublayers as? [CAShapeLayer])
         XCTAssertEqual(marks.count, 2)
         XCTAssertTrue(marks.first === original)
-        XCTAssertEqual(marks.last?.path?.boundingBoxOfPath.width, 10)
-        XCTAssertEqual(marks.last?.lineWidth, 18)
-        XCTAssertEqual(marks.last?.strokeColor, HexColor.parse("#123456"))
+        XCTAssertEqual(marks.last?.bounds.size, CGSize(width: 28, height: 18))
+        XCTAssertEqual(marks.last?.backgroundColor, HexColor.parse("#123456"))
+    }
+
+    @MainActor func testTrailSamplesAtSixtyHertzAndReusesLayersAcrossStyles() async throws {
+        let host = makeHost()
+        let effect = TrailEffect(enabled: true)
+        effect.attach(to: host)
+        let surface = try XCTUnwrap(host.sublayers?.first)
+        for tick in 0...4 {
+            effect.update(point: CGPoint(x: tick * 3, y: tick * 4), time: 100 + Double(tick) / 120)
+        }
+        let segments = try XCTUnwrap(surface.sublayers as? [CAShapeLayer])
+        XCTAssertEqual(segments.count, 2)
+        XCTAssertEqual(segments[0].position, CGPoint(x: 3, y: 4))
+        XCTAssertEqual(segments[0].bounds.size, CGSize(width: 18, height: 8))
+        XCTAssertEqual(segments[0].affineTransform().a, 0.6, accuracy: 0.001)
+
+        effect.settings.style = .sparkles
+        effect.update(point: CGPoint(x: 30, y: 40), time: 101)
+        let sparkle = try XCTUnwrap(surface.sublayers?.first as? CAShapeLayer)
+        XCTAssertTrue(sparkle === segments[1])
+        XCTAssertEqual(sparkle.affineTransform(), .identity)
+        XCTAssertNil(sparkle.backgroundColor)
+        XCTAssertNotNil(sparkle.path)
+        XCTAssertEqual(sparkle.animation(forKey: "drift")?.duration, 0.6)
+    }
+
+    @MainActor func testTrailPoolStaysBoundedWhileCompletionsArePending() async throws {
+        let host = makeHost()
+        let effect = TrailEffect(
+            settings: .init(style: .sparkles, lifetime: 2, particlesPerSecond: 120), enabled: true
+        )
+        effect.attach(to: host)
+        let surface = try XCTUnwrap(host.sublayers?.first)
+        for tick in 0..<256 {
+            effect.update(point: CGPoint(x: tick, y: 20), time: Double(tick) / 120)
+        }
+        let first = try XCTUnwrap(surface.sublayers?.first)
+        effect.update(point: CGPoint(x: 256, y: 20), time: 256.0 / 120)
+        XCTAssertEqual(surface.sublayers?.count, 256)
+        XCTAssertTrue(surface.sublayers?.last === first)
+        XCTAssertEqual(first.position, CGPoint(x: 256, y: 20))
+        effect.setEnabled(false)
+        XCTAssertTrue(surface.sublayers?.isEmpty ?? true)
+        XCTAssertNil(first.animation(forKey: "lifetime"))
+    }
+
+    @MainActor func testSpotlightCoversFractionalTileSeamsAtBothScales() async throws {
+        for scale: CGFloat in [1, 2] {
+            let host = makeHost()
+            host.contentsScale = scale
+            let effect = SpotlightEffect(settings: .init(radius: 20, edgeSoftness: 20), enabled: true)
+            effect.attach(to: host)
+            effect.update(point: CGPoint(x: -5.25, y: 60.5), time: 1)
+
+            XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 0, y: 60), scale: scale), 0, accuracy: 0.01)
+            for x in stride(from: 35.0, through: 41.0, by: 0.5) {
+                XCTAssertEqual(try alpha(in: host, at: CGPoint(x: x, y: 60), scale: scale), 0.6, accuracy: 0.02)
+            }
+            for y in stride(from: 99.0, through: 107.0, by: 0.5) {
+                XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 34, y: y), scale: scale), 0.6, accuracy: 0.02)
+            }
+            effect.update(point: CGPoint(x: -100, y: 60), time: 2)
+            XCTAssertNil(host.sublayers?.first?.mask)
+            XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 0, y: 60), scale: scale), 0.6, accuracy: 0.02)
+        }
     }
 
     @MainActor func testSpotlightPixelsTransitionFromClearToDim() async throws {
@@ -243,6 +315,7 @@ final class RendererTests: XCTestCase {
         ripple.handleClick(button: .left, point: point)
         trail.update(point: point, time: 1)
         XCTAssertEqual(host.sublayers?.compactMap { $0.sublayers?.count }, [1, 1])
+        let particle = try XCTUnwrap(host.sublayers?.last?.sublayers?.first)
 
         let start = CACurrentMediaTime()
         CATransaction.flush()
@@ -257,6 +330,8 @@ final class RendererTests: XCTestCase {
         }
         XCTAssertTrue(host.sublayers?.allSatisfy { $0.sublayers?.isEmpty ?? true } == true)
         XCTAssertGreaterThanOrEqual(CACurrentMediaTime() - start, duration - 0.025)
+        trail.update(point: CGPoint(x: -101, y: -100), time: 2)
+        XCTAssertTrue(host.sublayers?.last?.sublayers?.first === particle)
     }
 
     @MainActor private func imageWidth(of layer: CALayer) throws -> Int {
@@ -268,12 +343,13 @@ final class RendererTests: XCTestCase {
         return (image as! CGImage).width
     }
 
-    @MainActor private func alpha(in layer: CALayer, at point: CGPoint) throws -> Double {
+    @MainActor private func alpha(in layer: CALayer, at point: CGPoint, scale: CGFloat = 1) throws -> Double {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         ))
+        context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -point.x, y: -point.y)
         layer.render(in: context)
         return Double(try XCTUnwrap(context.data).load(fromByteOffset: 3, as: UInt8.self)) / 255
