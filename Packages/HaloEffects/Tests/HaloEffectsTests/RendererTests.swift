@@ -221,14 +221,14 @@ final class RendererTests: XCTestCase {
         effect.settings.style = .sparkles
         effect.update(point: CGPoint(x: 30, y: 40), time: 101)
         let sparkle = try XCTUnwrap(surface.sublayers?.first as? CAShapeLayer)
-        XCTAssertTrue(sparkle === segments[1])
+        XCTAssertTrue(sparkle === segments[0])
         XCTAssertEqual(sparkle.affineTransform(), .identity)
         XCTAssertNil(sparkle.backgroundColor)
         XCTAssertNotNil(sparkle.path)
         XCTAssertEqual(sparkle.animation(forKey: "drift")?.duration, 0.6)
     }
 
-    @MainActor func testTrailPoolStaysBoundedWhileCompletionsArePending() async throws {
+    @MainActor func testTrailPoolStaysBoundedWhenEverySlotIsAnimating() async throws {
         let host = makeHost()
         let effect = TrailEffect(
             settings: .init(style: .sparkles, lifetime: 2, particlesPerSecond: 120), enabled: true
@@ -241,7 +241,8 @@ final class RendererTests: XCTestCase {
         let first = try XCTUnwrap(surface.sublayers?.first)
         effect.update(point: CGPoint(x: 256, y: 20), time: 256.0 / 120)
         XCTAssertEqual(surface.sublayers?.count, 256)
-        XCTAssertTrue(surface.sublayers?.last === first)
+        XCTAssertTrue(surface.sublayers?.first === first)
+        XCTAssertEqual(first.zPosition, 257)
         XCTAssertEqual(first.position, CGPoint(x: 256, y: 20))
         effect.setEnabled(false)
         XCTAssertTrue(surface.sublayers?.isEmpty ?? true)
@@ -286,7 +287,7 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(try alpha(in: host, at: CGPoint(x: 100, y: 55)), 0.6, accuracy: 0.02)
     }
 
-    @MainActor func testTransientLayersAreRemovedAfterTheirAnimationsFinish() async throws {
+    @MainActor func testTransientMarksDisappearAfterTheirAnimationsFinish() async throws {
         guard !NSScreen.screens.isEmpty else { throw XCTSkip("Requires a WindowServer display.") }
         _ = NSApplication.shared
         let window = NSWindow(
@@ -324,14 +325,17 @@ final class RendererTests: XCTestCase {
         XCTAssertNotNil(host.sublayers?.first?.sublayers?.first?.presentation())
 
         let deadline = start + duration + 2
-        while host.sublayers?.contains(where: { !($0.sublayers?.isEmpty ?? true) }) == true,
+        while (host.sublayers?.first?.sublayers?.isEmpty == false || particle.animation(forKey: "lifetime") != nil),
               CACurrentMediaTime() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertTrue(host.sublayers?.allSatisfy { $0.sublayers?.isEmpty ?? true } == true)
+        XCTAssertTrue(host.sublayers?.first?.sublayers?.isEmpty ?? true)
+        XCTAssertNil(particle.animation(forKey: "lifetime"))
+        XCTAssertEqual(particle.presentation()?.opacity ?? particle.opacity, 0)
         XCTAssertGreaterThanOrEqual(CACurrentMediaTime() - start, duration - 0.025)
         trail.update(point: CGPoint(x: -101, y: -100), time: 2)
         XCTAssertTrue(host.sublayers?.last?.sublayers?.first === particle)
+        XCTAssertEqual(Set(particle.animationKeys() ?? []), ["drift", "lifetime"])
     }
 
     @MainActor private func imageWidth(of layer: CALayer) throws -> Int {

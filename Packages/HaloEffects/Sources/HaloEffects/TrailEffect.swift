@@ -3,8 +3,13 @@ import QuartzCore
 @MainActor public final class TrailEffect: CursorEffect {
     private struct Slot {
         let layer: CAShapeLayer
-        var sequence: Int?
+        var reusableAt = -Double.infinity
     }
+
+    private static let markActions: [String: any CAAction] = [
+        "bounds": NSNull(), "position": NSNull(), "transform": NSNull(), "zPosition": NSNull(),
+        "cornerRadius": NSNull(), "backgroundColor": NSNull(), "fillColor": NSNull(), "path": NSNull(),
+    ]
 
     public var settings: TrailSettings {
         didSet {
@@ -21,10 +26,8 @@ import QuartzCore
     private let surface = EffectLayer(name: "HaloEffects.Trail")
     private let fade = CABasicAnimation(keyPath: "opacity")
     private let drift = CABasicAnimation(keyPath: "position")
-    private lazy var completion = TrailMarkCompletion(effect: self)
     private var slots: [Slot] = []
-    private var available: [Int] = []
-    private var sequence = 0
+    private var sequence: CGFloat = 0
     private var buffer = TrailPointBuffer()
     private var baseColor = CGColor(srgbRed: 1, green: 45/255, blue: 146/255, alpha: 1)
     private var lifetime: TimeInterval = 0.6
@@ -38,7 +41,6 @@ import QuartzCore
         self.settings = settings
         isEnabled = enabled
         fade.toValue = 0
-        fade.delegate = completion
         drift.timingFunction = CAMediaTimingFunction(name: .easeOut)
         applyStyle()
     }
@@ -79,7 +81,8 @@ import QuartzCore
         let color = settings.rainbow ? rainbowColor(phase: time.truncatingRemainder(dividingBy: 1.5) / 1.5) : baseColor
         guard color.alpha > 0 else { return }
 
-        let index = acquireSlot()
+        let now = surface.layer.convertTime(CACurrentMediaTime(), from: nil)
+        let index = acquireSlot(at: now)
         let layer = slots[index].layer
         let scale = surface.layer.contentsScale
         if layer.contentsScale != scale { layer.contentsScale = scale }
@@ -92,12 +95,15 @@ import QuartzCore
             drift.toValue = CGPoint(x: mark.end.x + cos(angle) * size * 2, y: mark.end.y + sin(angle) * size * 2)
         }
 
-        sequence &+= 1
-        slots[index].sequence = sequence
-        fade.setValue(index, forKey: "trailSlot")
-        fade.setValue(sequence, forKey: "trailSequence")
-        surface.layer.addSublayer(layer)
-        if !isLine { layer.add(drift, forKey: "drift") }
+        sequence += 1
+        layer.zPosition = sequence
+        slots[index].reusableAt = now + lifetime
+        if layer.superlayer == nil { surface.layer.addSublayer(layer) }
+        if !isLine {
+            drift.beginTime = now
+            layer.add(drift, forKey: "drift")
+        }
+        fade.beginTime = now
         layer.add(fade, forKey: "lifetime")
     }
 
@@ -166,57 +172,26 @@ import QuartzCore
         return path
     }
 
-    private func acquireSlot() -> Int {
-        if let index = available.popLast() { return index }
+    private func acquireSlot(at time: TimeInterval) -> Int {
+        // Model opacity is zero once Core Animation finishes, so the slot can stay attached.
+        if let index = slots.firstIndex(where: { $0.reusableAt <= time }) { return index }
         if slots.count == 256 {
-            // Retire the oldest mark if completion callbacks are still queued during a burst.
-            let index = slots.indices.min { (slots[$0].sequence ?? 0) < (slots[$1].sequence ?? 0) }!
-            retireSlot(at: index)
-            return index
+            // Bound bursts even if event timestamps advance faster than the animation clock.
+            return slots.indices.min { slots[$0].layer.zPosition < slots[$1].layer.zPosition }!
         }
         let layer = CAShapeLayer()
         layer.opacity = 0
+        layer.actions = Self.markActions
         slots.append(Slot(layer: layer))
         return slots.count - 1
     }
 
-    fileprivate func finishSlot(at index: Int, sequence: Int) {
-        guard slots[index].sequence == sequence else { return }
-        retireSlot(at: index)
-        available.append(index)
-    }
-
-    private func retireSlot(at index: Int) {
-        slots[index].sequence = nil
-        let layer = slots[index].layer
-        layer.removeAllAnimations()
-        layer.removeFromSuperlayer()
-    }
-
     private func removeMarks() {
-        for index in slots.indices where slots[index].sequence != nil {
-            retireSlot(at: index)
-            available.append(index)
+        for index in slots.indices {
+            slots[index].reusableAt = -.infinity
+            slots[index].layer.removeAllAnimations()
+            slots[index].layer.removeFromSuperlayer()
         }
-    }
-}
-
-private final class TrailMarkCompletion: NSObject, CAAnimationDelegate {
-    private weak var effect: TrailEffect?
-
-    init(effect: TrailEffect) {
-        self.effect = effect
-    }
-
-    func animationDidStop(_ animation: CAAnimation, finished: Bool) {
-        guard finished, let index = animation.value(forKey: "trailSlot") as? Int,
-              let sequence = animation.value(forKey: "trailSequence") as? Int else { return }
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { effect?.finishSlot(at: index, sequence: sequence) }
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.effect?.finishSlot(at: index, sequence: sequence)
-            }
-        }
+        sequence = 0
     }
 }
