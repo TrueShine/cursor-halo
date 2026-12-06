@@ -1,0 +1,107 @@
+name: Windows CI and packages
+
+on:
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'docs/WINDOWS.md'
+      - '.github/workflows/windows.yml'
+  push:
+    branches: [main, 'windows-ci/**']
+    tags: ['windows-v*']
+    paths:
+      - 'windows/**'
+      - 'docs/WINDOWS.md'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+    inputs:
+      app_sha:
+        description: 'Optional full commit SHA for a separate Windows app checkout'
+        type: string
+      version:
+        description: 'Package version (X.Y.Z)'
+        type: string
+        default: '0.1.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Validate package inputs
+        id: inputs
+        shell: pwsh
+        env:
+          APP_SHA: ${{ inputs.app_sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $version = '0.1.0'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cnotmatch '^windows-v([0-9]+\.[0-9]+\.[0-9]+)$') {
+              throw 'Expected a windows-vX.Y.Z tag.'
+            }
+            $version = $Matches[1]
+          } elseif ($env:INPUT_VERSION) {
+            $version = $env:INPUT_VERSION
+          }
+          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Expected a package version in X.Y.Z format.'
+          }
+          if ($env:APP_SHA -and $env:APP_SHA -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Use the full lowercase commit SHA for app_sha.'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "app_sha=$env:APP_SHA" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@v6
+        if: steps.inputs.outputs.app_sha != ''
+        with:
+          ref: ${{ steps.inputs.outputs.app_sha }}
+          path: app-source
+          persist-credentials: false
+
+      - name: Build, test, package and smoke on Windows Server 2025
+        id: package
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.inputs.outputs.version }}
+          APP_SHA: ${{ steps.inputs.outputs.app_sha }}
+        run: |
+          $sourceRoot = $env:GITHUB_WORKSPACE
+          if ($env:APP_SHA) {
+            $sourceRoot = Join-Path $sourceRoot 'app-source'
+            $checkedOutSha = git -C $sourceRoot rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $checkedOutSha -cne $env:APP_SHA) {
+              throw 'The Windows app checkout does not match app_sha.'
+            }
+          }
+          $allowFixture = $env:GITHUB_REF_TYPE -ne 'tag' -and !$env:APP_SHA -and $env:GITHUB_REF_NAME -notlike 'windows-ci/*'
+          ./windows/packaging/Build-Packages.ps1 -SourceRoot $sourceRoot -Version $env:PACKAGE_VERSION `
+            -OutputRoot (Join-Path $env:RUNNER_TEMP 'cursor-halo-windows') -AllowFixture:$allowFixture
+
+      - uses: actions/upload-artifact@v6
+        if: success() && steps.package.outputs.mode == 'app'
+        with:
+          name: CursorHalo-Windows-${{ steps.inputs.outputs.version }}-x64-run${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-halo-windows/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: CursorHalo-Windows-diagnostics-run${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-halo-windows/diagnostics/
+          if-no-files-found: ignore
+          retention-days: 14
