@@ -4,7 +4,6 @@ using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using Point = System.Windows.Point;
@@ -22,15 +21,7 @@ internal static class Program
         {
             try
             {
-                var visual = new DrawingVisual();
-                using (var context = visual.RenderOpen())
-                    DrawHighlight(context, new Point(32, 32));
-                var image = new RenderTargetBitmap(64, 64, 96, 96, PixelFormats.Pbgra32);
-                image.Render(visual);
-                var pixel = new byte[4];
-                image.CopyPixels(new Int32Rect(32, 32, 1, 1), pixel, 4, 0);
-                if (pixel[3] != 89)
-                    throw new InvalidOperationException("Unexpected highlight alpha.");
+                SmokeChecks.Run();
                 Console.WriteLine("Cursor Halo smoke test passed.");
                 return 0;
             }
