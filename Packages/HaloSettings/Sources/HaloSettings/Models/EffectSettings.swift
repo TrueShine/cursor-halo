@@ -266,6 +266,10 @@ public struct TrailSettings: Codable, Equatable, Hashable, Sendable {
         case sparkleParticles
     }
 
+    public enum ColorMode: String, Codable, Sendable {
+        case solid, rainbow, sunset, ocean, aurora, cottonCandy
+    }
+
     public static let lineWidthRange: ClosedRange<Double> = 1.0...40.0
     public static let particleSizeRange: ClosedRange<Double> = 1.0...32.0
     public static let lifetimeRange: ClosedRange<Double> = 0.2...2.0
@@ -275,7 +279,11 @@ public struct TrailSettings: Codable, Equatable, Hashable, Sendable {
     public var isEnabled: Bool
     public var style: Style
     public var color: HexColor
-    public var isRainbow: Bool
+    public var colorMode: ColorMode
+    public var isRainbow: Bool {
+        get { colorMode == .rainbow }
+        set { colorMode = newValue ? .rainbow : .solid }
+    }
     public var lineWidth: Double
     public var particleSize: Double
     public var lifetimeSeconds: Double
@@ -293,12 +301,13 @@ public struct TrailSettings: Codable, Equatable, Hashable, Sendable {
         particleSize: Double = 6.0,
         lifetimeSeconds: Double = 0.6,
         particleBirthRate: Double = 60.0,
-        opacity: Double = 0.80
+        opacity: Double = 0.80,
+        colorMode: ColorMode? = nil
     ) {
         self.isEnabled = isEnabled
         self.style = style
         self.color = color
-        self.isRainbow = isRainbow
+        self.colorMode = colorMode ?? (isRainbow ? .rainbow : .solid)
         self.lineWidth = lineWidth
         self.particleSize = particleSize
         self.lifetimeSeconds = lifetimeSeconds
@@ -307,7 +316,7 @@ public struct TrailSettings: Codable, Equatable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case isEnabled, style, color, isRainbow
+        case isEnabled, style, color, isRainbow, colorMode
         case lineWidth, particleSize, lifetimeSeconds, particleBirthRate, opacity
     }
 
@@ -317,7 +326,8 @@ public struct TrailSettings: Codable, Equatable, Hashable, Sendable {
         self.isEnabled = container.decodeLossy(Bool.self, forKey: .isEnabled, default: defaults.isEnabled)
         self.style = container.decodeLossy(Style.self, forKey: .style, default: defaults.style)
         self.color = container.decodeLossy(HexColor.self, forKey: .color, default: defaults.color)
-        self.isRainbow = container.decodeLossy(Bool.self, forKey: .isRainbow, default: defaults.isRainbow)
+        let wasRainbow = container.decodeLossy(Bool.self, forKey: .isRainbow, default: defaults.isRainbow)
+        self.colorMode = container.decodeLossy(ColorMode.self, forKey: .colorMode, default: wasRainbow ? .rainbow : .solid)
         self.lineWidth = container.decodeLossy(Double.self, forKey: .lineWidth, default: defaults.lineWidth)
         self.particleSize = container.decodeLossy(Double.self, forKey: .particleSize, default: defaults.particleSize)
         self.lifetimeSeconds = container.decodeLossy(
@@ -333,17 +343,34 @@ public struct TrailSettings: Codable, Equatable, Hashable, Sendable {
         self.opacity = container.decodeLossy(Double.self, forKey: .opacity, default: defaults.opacity)
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(isEnabled, forKey: .isEnabled)
+        try container.encode(style, forKey: .style)
+        try container.encode(color, forKey: .color)
+        // The v0 migrator deep-merges encoded defaults before decoding the legacy rainbow flag.
+        if colorMode != .solid && colorMode != .rainbow {
+            try container.encode(colorMode, forKey: .colorMode)
+        }
+        try container.encode(isRainbow, forKey: .isRainbow)
+        try container.encode(lineWidth, forKey: .lineWidth)
+        try container.encode(particleSize, forKey: .particleSize)
+        try container.encode(lifetimeSeconds, forKey: .lifetimeSeconds)
+        try container.encode(particleBirthRate, forKey: .particleBirthRate)
+        try container.encode(opacity, forKey: .opacity)
+    }
+
     public func clamped() -> TrailSettings {
         TrailSettings(
             isEnabled: isEnabled,
             style: style,
             color: color,
-            isRainbow: isRainbow,
             lineWidth: clampDouble(lineWidth, to: Self.lineWidthRange),
             particleSize: clampDouble(particleSize, to: Self.particleSizeRange),
             lifetimeSeconds: clampDouble(lifetimeSeconds, to: Self.lifetimeRange),
             particleBirthRate: clampDouble(particleBirthRate, to: Self.particleBirthRateRange),
-            opacity: clampDouble(opacity, to: Self.opacityRange)
+            opacity: clampDouble(opacity, to: Self.opacityRange),
+            colorMode: colorMode
         )
     }
 }
