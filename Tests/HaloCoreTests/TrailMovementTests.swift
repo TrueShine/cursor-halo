@@ -126,6 +126,30 @@ final class TrailMovementTests: XCTestCase {
         XCTAssertEqual(surfaces.map { $0.sublayers?.map(\.position.x) ?? [] }, [[394.5, 399.5], [-1.5]])
     }
 
+    @MainActor func testShallowTurnUsesTheSameChordOnBothSidesOfTheScreenBoundary() throws {
+        let roots = [CALayer(), CALayer()]
+        roots.forEach { $0.bounds = CGRect(x: 0, y: 0, width: 400, height: 300) }
+        var settings = EffectSettings.default
+        settings.trail.isEnabled = true
+        let overlay = OverlayEffects(frames: [roots[0].bounds.offsetBy(dx: -400, dy: 0), roots[1].bounds],
+                                     layers: roots, settings: settings)
+        let path = [CGPoint(x: -30, y: 80), CGPoint(x: -7, y: 100), CGPoint(x: 7, y: 105)]
+        for (index, point) in path.enumerated() {
+            overlay.recordLineMovement(to: point, time: Double(index) * 0.016)
+        }
+        XCTAssertNil(overlay.renderMovement(to: path[2], time: 0.032))
+
+        let marks = try roots.map { host in
+            let surface = try XCTUnwrap(host.sublayers?.first { $0.name == "HaloEffects.Trail" })
+            return try XCTUnwrap(surface.sublayers?.last as? CAShapeLayer)
+        }
+        XCTAssertNil(marks[0].path)
+        XCTAssertNil(marks[1].path)
+        XCTAssertEqual(marks[0].position, CGPoint(x: 400, y: 102.5))
+        XCTAssertEqual(marks[1].position, CGPoint(x: 0, y: 102.5))
+        XCTAssertEqual(marks[0].affineTransform(), marks[1].affineTransform())
+    }
+
     @MainActor func testQueuedLinesExpireFromInputTimeAndOnlyFadeForTheRemainingTime() throws {
         let (overlay, host) = makeOverlay(lifetime: 0.2)
         let surface = try XCTUnwrap(host.sublayers?.first { $0.name == "HaloEffects.Trail" })
@@ -147,8 +171,9 @@ final class TrailMovementTests: XCTestCase {
     @MainActor func testResynchronizationDropsQueuedLinesAndTheTerminalPoint() throws {
         let (overlay, host) = makeOverlay()
         let surface = try XCTUnwrap(host.sublayers?.first { $0.name == "HaloEffects.Trail" })
-        for (time, x) in [(0.0, 100.0), (0.008, 120), (0.009, 130)] {
-            overlay.recordLineMovement(to: CGPoint(x: x, y: 100), time: time)
+        for (time, point) in [(0.0, CGPoint(x: 100, y: 100)), (0.004, CGPoint(x: 110, y: 105)),
+                              (0.008, CGPoint(x: 120, y: 100)), (0.009, CGPoint(x: 130, y: 100))] {
+            overlay.recordLineMovement(to: point, time: time)
         }
         overlay.clearLineCursor(at: 0.010)
         overlay.recordLineMovement(to: CGPoint(x: 160, y: 100), time: 0.0095)
