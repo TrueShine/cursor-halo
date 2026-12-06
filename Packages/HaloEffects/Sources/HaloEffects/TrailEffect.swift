@@ -4,6 +4,13 @@ import QuartzCore
     private struct Slot {
         let layer: CAShapeLayer
         var reusableAt = -Double.infinity
+        var line: Line?
+    }
+
+    private struct Line {
+        let fromSurface: CGAffineTransform
+        var path: CGPath
+        var bounds: CGRect
     }
 
     private static let markActions: [String: any CAAction] = [
@@ -91,7 +98,9 @@ import QuartzCore
         let scale = surface.layer.contentsScale
         if layer.contentsScale != scale { layer.contentsScale = scale }
         if isLine, let start = mark.start {
-            drawLine(on: layer, from: start, to: mark.end, color: color)
+            let line = drawLine(on: layer, from: start, to: mark.end, color: color)
+            trimOlderLines(overlapping: line, excluding: index, at: now)
+            slots[index].line = line
         } else {
             drawSparkle(on: layer, at: mark.end, color: color)
             let angle = time.truncatingRemainder(dividingBy: 1) * 23 * .pi
@@ -137,7 +146,7 @@ import QuartzCore
         drift.duration = lifetime
     }
 
-    private func drawLine(on layer: CAShapeLayer, from start: CGPoint, to end: CGPoint, color: CGColor) {
+    private func drawLine(on layer: CAShapeLayer, from start: CGPoint, to end: CGPoint, color: CGColor) -> Line {
         let dx = end.x - start.x
         let dy = end.y - start.y
         if layer.path != nil {
@@ -145,11 +154,44 @@ import QuartzCore
             layer.fillColor = nil
         }
         // A rotated capsule has the same round caps as a stroked segment.
-        layer.bounds = CGRect(x: 0, y: 0, width: hypot(dx, dy) + width, height: width)
-        layer.position = CGPoint(x: start.x + dx / 2, y: start.y + dy / 2)
+        let bounds = CGRect(x: 0, y: 0, width: hypot(dx, dy) + width, height: width)
+        let center = CGPoint(x: start.x / 2 + end.x / 2, y: start.y / 2 + end.y / 2)
+        layer.bounds = bounds
+        layer.position = center
         if layer.cornerRadius != width / 2 { layer.cornerRadius = width / 2 }
         if layer.backgroundColor != color { layer.backgroundColor = color }
-        layer.setAffineTransform(CGAffineTransform(rotationAngle: atan2(dy, dx)))
+        // A retraced segment must use the same capsule path in either direction.
+        let angle = dx < 0 || (dx == 0 && dy < 0) ? atan2(-dy, -dx) : atan2(dy, dx)
+        let rotation = CGAffineTransform(rotationAngle: angle)
+        layer.setAffineTransform(rotation)
+
+        var toSurface = CGAffineTransform(translationX: -bounds.midX, y: -bounds.midY)
+            .concatenating(rotation)
+            .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
+        let path = CGPath(roundedRect: bounds, cornerWidth: width / 2, cornerHeight: width / 2,
+                          transform: &toSurface)
+        return Line(fromSurface: toSurface.inverted(), path: path, bounds: path.boundingBoxOfPath)
+    }
+
+    private func trimOlderLines(overlapping line: Line, excluding newest: Int, at time: TimeInterval) {
+        for index in slots.indices where index != newest {
+            // Keep a prior mark intact if a lifetime edit means it will outlast the new one.
+            guard slots[index].reusableAt > time, slots[index].reusableAt <= time + lifetime,
+                  var older = slots[index].line, older.bounds.intersects(line.bounds) else { continue }
+
+            let remainder = older.path.subtracting(line.path)
+            let layer = slots[index].layer
+            if let color = layer.backgroundColor {
+                layer.fillColor = color
+                layer.backgroundColor = nil
+            }
+            // The newer capsule owns the overlapping pixels. Drawing both would compound their alpha.
+            var fromSurface = older.fromSurface
+            layer.path = remainder.copy(using: &fromSurface)
+            older.path = remainder
+            older.bounds = remainder.boundingBoxOfPath
+            slots[index].line = older
+        }
     }
 
     private func drawSparkle(on layer: CAShapeLayer, at point: CGPoint, color: CGColor) {
@@ -202,6 +244,7 @@ import QuartzCore
     private func removeMarks() {
         for index in slots.indices {
             slots[index].reusableAt = -.infinity
+            slots[index].line = nil
             slots[index].layer.removeAllAnimations()
             slots[index].layer.removeFromSuperlayer()
         }

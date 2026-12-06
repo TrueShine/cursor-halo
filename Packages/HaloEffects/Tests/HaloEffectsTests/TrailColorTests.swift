@@ -49,7 +49,7 @@ final class TrailColorTests: XCTestCase {
             effect.update(point: CGPoint(x: (index + 1) * 20, y: 20), time: time)
         }
         let marks = try XCTUnwrap(host.sublayers?.first?.sublayers)
-        return try marks.map { try XCTUnwrap($0.backgroundColor) }
+        return try marks.map { try XCTUnwrap($0.backgroundColor ?? ($0 as? CAShapeLayer)?.fillColor) }
     }
 
     @MainActor private func makeHost() -> CALayer {
