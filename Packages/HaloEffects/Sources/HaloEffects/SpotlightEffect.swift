@@ -1,12 +1,14 @@
 import QuartzCore
 
 @MainActor public final class SpotlightEffect: CursorEffect {
+    private static let tileBorder: CGFloat = 4
+
     public var settings: SpotlightSettings {
         didSet {
             guard settings != oldValue else { return }
             if surface.layer.superlayer != nil,
                settings.radius != oldValue.radius || settings.edgeSoftness != oldValue.edgeSoftness {
-                updateGradient()
+                updateTile()
             }
             updateColor()
             if isEnabled { updateMask() }
@@ -16,20 +18,30 @@ import QuartzCore
 
     private let surface = EffectLayer(name: "HaloEffects.Spotlight")
     private let cutout = CALayer()
-    private let outside = CAShapeLayer()
-    private let edge = CALayer()
+    private let covers = (0..<4).map { _ in CALayer() }
+    private let tile = CALayer()
+    private let hardCutout = CAShapeLayer()
     private var point: CGPoint?
-    private var clearRadius: CGFloat = 0
     private var softRadius: CGFloat = 0
     private var maskBounds: CGRect?
 
     public init(settings: SpotlightSettings = .init(), enabled: Bool = false) {
         self.settings = settings
         isEnabled = enabled
-        outside.fillColor = CGColor(gray: 1, alpha: 1)
-        outside.fillRule = .evenOdd
-        cutout.addSublayer(outside)
-        cutout.addSublayer(edge)
+        let opaque = CGColor(gray: 1, alpha: 1)
+        let geometryActions = ["bounds": NSNull(), "position": NSNull()]
+        cutout.actions = geometryActions
+        cutout.masksToBounds = true
+        tile.actions = geometryActions
+        hardCutout.fillColor = opaque
+        hardCutout.fillRule = .evenOdd
+        tile.addSublayer(hardCutout)
+        for cover in covers {
+            cover.backgroundColor = opaque
+            tile.addSublayer(cover)
+        }
+        cutout.addSublayer(tile)
+        surface.layer.actions = ["mask": NSNull()]
         surface.layer.opacity = enabled ? 1 : 0
         surface.layer.layoutManager = SpotlightLayout(layer: surface.layer) { [weak self] in
             guard let self, self.maskBounds != self.surface.layer.bounds,
@@ -40,9 +52,9 @@ import QuartzCore
     }
 
     public func attach(to layer: CALayer) {
-        let needsGradient = surface.layer.superlayer == nil || surface.layer.contentsScale != layer.contentsScale
+        let needsTile = surface.layer.superlayer == nil || surface.layer.contentsScale != layer.contentsScale
         surface.attach(to: layer)
-        if needsGradient { updateGradient() }
+        if needsTile { updateTile() }
         if isEnabled || surface.layer.animation(forKey: "toggleFade") != nil { updateMask() }
     }
 
@@ -59,7 +71,7 @@ import QuartzCore
         guard point.isFinite else { return }
         let changed = point != self.point
         self.point = point
-        if isEnabled, changed || cutout.frame != surface.layer.bounds { updateMask() }
+        if isEnabled, changed || maskBounds != surface.layer.bounds { updateMask() }
     }
 
     public func handleClick(button: CursorButton, point: CGPoint) {
@@ -104,48 +116,67 @@ import QuartzCore
     private func updateMask() {
         let layer = surface.layer
         guard layer.superlayer != nil else { return }
-        maskBounds = layer.bounds
-        withoutImplicitAnimations {
-            guard let point, layer.bounds.insetBy(dx: -softRadius, dy: -softRadius).contains(point) else {
-                layer.mask = nil
-                return
+        let bounds = layer.bounds
+        if bounds != maskBounds {
+            maskBounds = bounds
+            withoutImplicitAnimations {
+                cutout.bounds = bounds
+                cutout.position = CGPoint(x: bounds.midX, y: bounds.midY)
+                sizeCovers(for: bounds.size)
             }
-
-            // The opaque part of the gradient overlaps the cutout by two points.
-            // Combining them as a mask keeps the seam at the same darkness.
-            let isSoft = edge.contents != nil
-            let holeRadius = isSoft ? softRadius + 2 : clearRadius
-            let path = CGMutablePath()
-            path.addRect(layer.bounds)
-            path.addEllipse(in: circle(center: point, diameter: holeRadius * 2))
-            if cutout.frame != layer.bounds {
-                cutout.frame = layer.bounds
-                outside.frame = cutout.bounds
-            }
-            if outside.contentsScale != layer.contentsScale {
-                outside.contentsScale = layer.contentsScale
-            }
-            outside.path = path
-            edge.isHidden = !isSoft
-            edge.frame = circle(center: point, diameter: (softRadius + 4) * 2)
-            if layer.mask == nil { layer.mask = cutout }
         }
+        guard let point, bounds.insetBy(dx: -softRadius, dy: -softRadius).contains(point) else {
+            if layer.mask != nil { layer.mask = nil }
+            return
+        }
+
+        tile.position = point
+        if layer.mask == nil { layer.mask = cutout }
     }
 
-    private func updateGradient() {
-        clearRadius = clamped(settings.radius, to: 1...1200, fallback: 160)
+    private func sizeCovers(for size: CGSize) {
+        let diameter = tile.bounds.width
+        let width = size.width
+        let height = size.height
+        let overlap = Self.tileBorder / 2
+        // Each cover extends one overlay dimension past the tile and overlaps its opaque border.
+        covers[0].frame = CGRect(x: -width, y: -height, width: diameter + 2 * width, height: height + overlap)
+        covers[1].frame = CGRect(
+            x: -width, y: diameter - overlap, width: diameter + 2 * width, height: height + overlap
+        )
+        covers[2].frame = CGRect(x: -width, y: overlap / 2, width: width + overlap, height: diameter - overlap)
+        covers[3].frame = CGRect(
+            x: diameter - overlap, y: overlap / 2, width: width + overlap, height: diameter - overlap
+        )
+    }
+
+    private func updateTile() {
+        let clearRadius = clamped(settings.radius, to: 1...1200, fallback: 160)
         let softness = clamped(settings.edgeSoftness, to: 0...600, fallback: 40)
         softRadius = clearRadius + softness
         let scale = clamped(surface.layer.contentsScale, to: 1...3, fallback: 1)
         let image = softness > 0 ? Self.radialMask(clear: clearRadius, outer: softRadius, scale: scale) : nil
+        let diameter = ((image == nil ? clearRadius : softRadius) + Self.tileBorder) * 2
+        let bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
         withoutImplicitAnimations {
-            edge.contentsScale = scale
-            edge.contents = image
+            tile.bounds = bounds
+            tile.contentsScale = scale
+            tile.contents = image
+            hardCutout.isHidden = image != nil
+            sizeCovers(for: surface.layer.bounds.size)
+            if image == nil {
+                let path = CGMutablePath()
+                path.addRect(bounds)
+                path.addEllipse(in: circle(center: CGPoint(x: bounds.midX, y: bounds.midY), diameter: clearRadius * 2))
+                hardCutout.frame = bounds
+                hardCutout.contentsScale = surface.layer.contentsScale
+                hardCutout.path = path
+            }
         }
     }
 
     private static func radialMask(clear: CGFloat, outer: CGFloat, scale: CGFloat) -> CGImage? {
-        let diameter = (outer + 4) * 2
+        let diameter = (outer + tileBorder) * 2
         // Bound the cached grayscale+alpha bitmap to 32 MiB.
         let pixels = min(Int(ceil(diameter * scale)), 4096)
         let colorSpace = CGColorSpaceCreateDeviceGray()
