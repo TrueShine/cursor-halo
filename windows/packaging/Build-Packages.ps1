@@ -46,9 +46,12 @@ $zip = Join-Path $dist "$fileStem.zip"
 $setup = Join-Path $dist "$fileStem-setup.exe"
 $manifest = Join-Path $dist "$fileStem.sha256"
 
-$tool = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-$compiler = if ($tool) { $tool.Source } else { Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe' }
+$compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
 if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
+    $compiler = (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1).Source
+}
+if (!$compiler -or !(Test-Path -LiteralPath $compiler -PathType Leaf)) {
     throw 'Inno Setup ISCC.exe is required. Use the tool included in windows-2025 or put the existing compiler on PATH.'
 }
 

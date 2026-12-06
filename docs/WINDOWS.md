@@ -36,12 +36,16 @@ gh workflow run windows.yml --ref main -f app_sha=FULL_COMMIT_SHA -f version=0.1
 
 ## First release and verification status
 
-Draft notes for `windows-v0.1.0` should introduce the first Cursor Halo release for Windows 11 x64 and list the per-user installer, portable ZIP, and SHA-256 manifest. Before publishing, add the exact app commit and use the CI and device evidence to fill in the signing and test status.
+Draft release note for `windows-v0.1.0`.
+
+> This is the first Cursor Halo release for Windows 11 x64. Cursor Halo adds a highlight around the pointer. Choose the per-user installer for a Start menu entry or the portable ZIP to run it from an extracted folder. The SHA-256 manifest covers both downloads.
+
+Before publishing, add the exact app commit and use the CI and device evidence to fill in the signing and test status.
 
 | Evidence | Status to record |
 | --- | --- |
 | GitHub Windows Server 2025 | Link the exact app run that passed tests, portable launch, install, launch, and removal. A fixture run covers the installer flow with a sample app. |
-| Windows 11 x64 | Pending until the candidate is verified on an approved x64 Windows 11 device. Record OS build, install/launch/removal results, and whether the ZIP runs. |
+| Windows 11 x64 | Pending until the candidate is verified on an approved x64 Windows 11 device. Record OS build, installation and removal as a standard user, launch, and whether the ZIP runs. |
 | Authenticode | CI produces unsigned candidates. Record the signature and timestamp verification of the final app executable and installer. |
 
 Use the temporary CI artifacts to validate the first candidate. The Windows workflow has read-only permissions and retains artifacts for 14 days. When an authorized maintainer publishes, use the separate `windows-vX.Y.Z` tag and attach the three Windows assets under a release marked `--latest=false`. The existing macOS `v*` tags and `releases/latest` download links continue to point to macOS. In the two READMEs, link Windows downloads to the versioned Windows release after publication. [GitHub release creation options](https://cli.github.com/manual/gh_release_create)
