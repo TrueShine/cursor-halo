@@ -185,6 +185,29 @@ struct SettingsModelTests {
         #expect(fixture.reopenedStore().settings.hotkeys[action] == nil)
         #expect(fixture.hotkeys.registeredShortcut(for: action) == nil)
     }
+
+    @Test func cancellingRecordingRestoresWorkingFallbackShortcut() throws {
+        let fixture = try Fixture()
+        let action = HotkeyAction.toggleMaster
+        let blocked = HotkeyShortcut(keyCode: UInt32(kVK_ANSI_J), modifiers: [.control, .option])
+        fixture.model.refreshHotkeys()
+        fixture.backend.blocked = blocked
+        try fixture.store.update { $0.hotkeys[action] = blocked }
+        fixture.model.refreshHotkeys()
+        #expect(fixture.hotkeys.registeredShortcut(for: action) == action.defaultShortcut)
+
+        fixture.model.beginRecording(action)
+        fixture.model.beginRecording(.toggleHighlight)
+        fixture.model.cancelRecording()
+
+        #expect(fixture.store.settings.hotkeys[action] == blocked)
+        #expect(fixture.hotkeys.registeredShortcut(for: action) == action.defaultShortcut)
+        #expect(
+            fixture.model.shortcutError(for: action)
+                == .systemConflict(
+                    action: action, shortcut: blocked, status: OSStatus(eventHotKeyExistsErr)
+                ))
+    }
 }
 
 @MainActor

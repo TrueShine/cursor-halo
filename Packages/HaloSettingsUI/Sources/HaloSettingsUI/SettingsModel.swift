@@ -9,6 +9,7 @@ final class SettingsModel {
     let store: SettingsStore
     private let hotkeys: HotkeyManager
     @ObservationIgnored private var observation: SettingsObservationToken?
+    @ObservationIgnored private var suspendedBindings: HotkeyBindings?
 
     private(set) var settings: CursorHaloSettings
     private(set) var isWriteProtected: Bool
@@ -67,14 +68,21 @@ final class SettingsModel {
     func beginRecording(_ action: HotkeyAction) {
         guard !isWriteProtected else { return }
         lastAttempt = nil
-        // Carbon consumes our registered shortcuts before AppKit can record them.
-        hotkeys.unregisterAll()
+        if recordingAction == nil {
+            // Carbon consumes our registered shortcuts before AppKit can record them.
+            suspendedBindings = hotkeys.registeredBindings
+            hotkeys.unregisterAll()
+        }
         recordingAction = action
     }
 
     func cancelRecording() {
         guard recordingAction != nil else { return }
         recordingAction = nil
+        if let suspendedBindings {
+            self.suspendedBindings = nil
+            hotkeys.apply(bindings: suspendedBindings)
+        }
         refreshHotkeys()
     }
 
@@ -134,8 +142,11 @@ final class SettingsModel {
         if protected != isWriteProtected { isWriteProtected = protected }
         if bindingsChanged {
             lastAttempt = nil
-            recordingAction = nil
-            refreshHotkeys()
+            if recordingAction == nil {
+                refreshHotkeys()
+            } else {
+                cancelRecording()
+            }
         }
     }
 }
