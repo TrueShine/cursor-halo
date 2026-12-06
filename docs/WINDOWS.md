@@ -70,8 +70,8 @@ Set `RUN_ID` to the chosen run ID and `RELEASE_COMMIT` to the full approved comm
   repo=TrueShine/cursor-halo
   version=0.1.0
   tag="windows-v$version"
-  run_id=$RUN_ID
-  release_commit=$RELEASE_COMMIT
+  run_id=${RUN_ID:?Set RUN_ID to the verified Windows workflow run ID}
+  release_commit=${RELEASE_COMMIT:?Set RELEASE_COMMIT to the full approved commit SHA}
 
   remote_commit=$(git ls-remote --exit-code "https://github.com/$repo.git" \
     "refs/tags/$tag" "refs/tags/$tag^{}" |
@@ -104,10 +104,47 @@ Match the diagnostic artifact's source SHA against the approved release commit a
 
 ### Publish the verified draft
 
-1. Record the current macOS release tag and URL with `gh api "repos/$repo/releases/latest" --jq '.tag_name, .html_url'`. The last confirmed macOS latest tag was `v0.1.2`.
-2. Inspect any existing Windows release for `$tag`. If the tag already has a published release, preserve it. For an existing draft, compare each attached asset with the recorded name and SHA-256, then upload only missing assets without `--clobber`. Resolve any mismatch before proceeding. Create a new draft for the existing remote tag with `--draft --verify-tag --latest=false` when needed.
-3. Immediately before publishing, repeat the `git ls-remote` lookup above and confirm the remote Windows tag still peels to the approved release commit. Confirm all three attached files match the recorded hashes, then publish with `gh release edit "$tag" --repo "$repo" --draft=false --latest=false`.
-4. Confirm that the Windows release is public and re-run the macOS latest check. The `releases/latest` URL and tag should match the macOS release recorded before publication. Link the versioned Windows release from both READMEs after confirming publication.
+Inspect the Windows release for the verified tag. Preserve any published release. For an existing draft, compare each attached asset with the recorded name and SHA-256, then upload only missing assets without `--clobber`. Resolve any mismatch before proceeding. Create a draft for the existing remote tag with `--draft --verify-tag --latest=false` when needed.
+
+After confirming all three attached assets, set `RELEASE_COMMIT` in the shell where you will run this block. Use the same Windows version as in the download block. The publish block checks the remote tag again and verifies that the macOS latest tag and URL stay unchanged. The last confirmed macOS latest tag was `v0.1.2`.
+
+```bash
+(
+  set -euo pipefail
+  repo=TrueShine/cursor-halo
+  version=0.1.0
+  tag="windows-v$version"
+  release_commit=${RELEASE_COMMIT:?Set RELEASE_COMMIT to the full approved commit SHA}
+
+  mac_latest_before=$(gh api "repos/$repo/releases/latest" --jq '.tag_name, .html_url')
+  if [ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" != true ]; then
+    printf 'Expected an existing Windows draft for %s\n' "$tag" >&2
+    exit 1
+  fi
+
+  remote_commit=$(git ls-remote --exit-code "https://github.com/$repo.git" \
+    "refs/tags/$tag" "refs/tags/$tag^{}" |
+    awk -v ref="refs/tags/$tag" '
+      $2 == ref { object = $1 }
+      $2 == ref "^{}" { peeled = $1 }
+      END { print (peeled ? peeled : object) }')
+  if [ "$remote_commit" != "$release_commit" ]; then
+    printf 'Remote tag %s no longer matches the approved commit\n' "$tag" >&2
+    exit 1
+  fi
+
+  gh release edit "$tag" --repo "$repo" --draft=false --latest=false
+  test "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" = false
+  mac_latest_after=$(gh api "repos/$repo/releases/latest" --jq '.tag_name, .html_url')
+  if [ "$mac_latest_after" != "$mac_latest_before" ]; then
+    printf 'macOS latest changed after publication\n' >&2
+    exit 1
+  fi
+  printf 'macOS latest remains %s\n' "$mac_latest_after"
+)
+```
+
+Link the versioned Windows release from both READMEs after confirming publication.
 
 [GitHub release creation options](https://cli.github.com/manual/gh_release_create) · [GitHub release editing options](https://cli.github.com/manual/gh_release_edit)
 
