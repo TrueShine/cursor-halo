@@ -9,6 +9,7 @@ import QuartzCore
     private static let markActions: [String: any CAAction] = [
         "bounds": NSNull(), "position": NSNull(), "transform": NSNull(), "zPosition": NSNull(),
         "cornerRadius": NSNull(), "backgroundColor": NSNull(), "fillColor": NSNull(), "path": NSNull(),
+        "contentsScale": NSNull(),
     ]
 
     public var settings: TrailSettings {
@@ -110,8 +111,8 @@ import QuartzCore
     private func applyStyle() {
         let rate = clamped(settings.particlesPerSecond, to: 1...120, fallback: 60)
         lifetime = clamped(settings.lifetime, to: 0.01...2, fallback: 0.6)
-        // Keep samples close enough to connect when a line lives for less than one frame.
-        let lineRate: Double = lifetime <= 1 / 60 ? 120 : 60
+        // A tick just before the 60 Hz deadline can delay emission by another tick.
+        let lineRate: Double = lifetime <= 1 / 30 ? 120 : 60
         interval = 1 / (settings.style == .line ? lineRate : rate)
         width = clamped(settings.lineWidth, to: 0.1...100, fallback: 8)
         let newSize = clamped(settings.particleSize, to: 0.1...100, fallback: 6)

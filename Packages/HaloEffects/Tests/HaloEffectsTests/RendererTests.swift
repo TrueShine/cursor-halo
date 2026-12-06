@@ -260,6 +260,46 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(mark.animation(forKey: "lifetime")?.duration, 0.01)
     }
 
+    @MainActor func testTwentyMillisecondTrailConnectsAtNinetyAndOneHundredHertz() async throws {
+        for rate in [90.0, 100.0] {
+            let host = makeHost()
+            let effect = TrailEffect(settings: .init(lifetime: 0.02), enabled: true)
+            effect.attach(to: host)
+            let surface = try XCTUnwrap(host.sublayers?.first)
+            effect.update(point: CGPoint(x: 0, y: 20), time: 0)
+            for tick in 1..<20 {
+                effect.update(point: CGPoint(x: tick, y: 20), time: Double(tick) / rate)
+                let mark = surface.sublayers?.max { $0.zPosition < $1.zPosition }
+                XCTAssertEqual(mark?.zPosition, CGFloat(tick), "\(rate) Hz, tick \(tick)")
+                XCTAssertEqual(mark?.position.x, CGFloat(tick) - 0.5)
+            }
+        }
+    }
+
+    @MainActor func testReusedTrailSlotUpdatesRetinaScaleWithoutAnimatingIt() async throws {
+        let host = makeHost()
+        host.contentsScale = 1
+        host.speed = 0
+        host.timeOffset = 1
+        let effect = TrailEffect(enabled: true)
+        effect.attach(to: host)
+        effect.update(point: CGPoint(x: 20, y: 20), time: 0)
+        effect.update(point: CGPoint(x: 30, y: 20), time: 0.05)
+        let surface = try XCTUnwrap(host.sublayers?.first)
+        let mark = try XCTUnwrap(surface.sublayers?.first)
+        XCTAssertEqual(mark.contentsScale, 1)
+
+        host.timeOffset = 2
+        host.contentsScale = 2
+        effect.attach(to: host)
+        effect.update(point: CGPoint(x: 40, y: 20), time: 0.1)
+        XCTAssertEqual(surface.sublayers?.count, 1)
+        XCTAssertTrue(surface.sublayers?.first === mark)
+        XCTAssertEqual(mark.contentsScale, 2)
+        XCTAssertTrue(mark.actions?["contentsScale"] is NSNull)
+        XCTAssertNil(mark.animation(forKey: "contentsScale"))
+    }
+
     @MainActor func testSpotlightCoversFractionalTileSeamsAtBothScales() async throws {
         for scale: CGFloat in [1, 2] {
             let host = makeHost()
