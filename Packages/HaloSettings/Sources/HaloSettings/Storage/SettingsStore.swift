@@ -47,6 +47,10 @@ public final class SettingsObservationToken: @unchecked Sendable {
 }
 
 /// Persists, loads, migrates, and manages `CursorHaloSettings` and presets in `UserDefaults`.
+///
+/// Writes are ordered by generation within each store. Synchronous `UserDefaults` observers run
+/// during the write and can reenter that store on the same thread. They must avoid waiting on
+/// writes that depend on the current write returning.
 public final class SettingsStore: @unchecked Sendable {
     public static let defaultStorageKey = "com.trueshine.cursorhalo.settings"
 
@@ -88,12 +92,7 @@ public final class SettingsStore: @unchecked Sendable {
     private let notificationCenter: NotificationCenter
     private let saveQueue = DispatchQueue(label: "com.trueshine.cursorhalo.settings.save", qos: .utility)
     private let state: OSAllocatedUnfairLock<State>
-    // UserDefaults instances for the same domain share a lock by storage key. The registry
-    // lock is used only when stores are created or released, outside defaults callbacks.
-    private static let persistenceLocks = OSAllocatedUnfairLock(
-        initialState: [String: (lock: NSRecursiveLock, stores: Int)]()
-    )
-    private let persistenceLock: NSRecursiveLock
+    private let persistenceLock = NSRecursiveLock()
     private var lastPersistedGeneration: UInt64 = 0
     private let notifyState = OSAllocatedUnfairLock(initialState: NotifyState())
 
@@ -116,12 +115,6 @@ public final class SettingsStore: @unchecked Sendable {
         self.storageKey = storageKey
         self.migrator = migrator
         self.notificationCenter = notificationCenter
-        self.persistenceLock = Self.persistenceLocks.withLock { locks in
-            var entry = locks[storageKey] ?? (lock: NSRecursiveLock(), stores: 0)
-            entry.stores += 1
-            locks[storageKey] = entry
-            return entry.lock
-        }
 
         var initialSettings = CursorHaloSettings.default
         var loadError: Error?
@@ -157,16 +150,6 @@ public final class SettingsStore: @unchecked Sendable {
 
         if shouldPersistMigrated, let encoded = try? migrator.encode(initialSettings, prettyPrinted: false) {
             persistEncoded(encoded, generation: initialGen)
-        }
-    }
-
-    deinit {
-        Self.persistenceLocks.withLock { locks in
-            if locks[storageKey]?.stores == 1 {
-                locks.removeValue(forKey: storageKey)
-            } else {
-                locks[storageKey]?.stores -= 1
-            }
         }
     }
 
@@ -281,6 +264,8 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     /// Saves any outstanding live effect edits before returning.
+    /// Checks the stored schema before writing. This check and write can interleave with writes
+    /// from other stores or processes.
     public func flushPendingChanges() throws {
         try flushPendingChanges(expectedGeneration: nil)
     }
@@ -347,8 +332,8 @@ public final class SettingsStore: @unchecked Sendable {
             current.generation += 1
             return (current.generation, Array(current.observers.values))
         }
-        if let encoded {
-            persistEncoded(encoded, generation: generation)
+        if let encoded, let future = persistEncoded(encoded, generation: generation, checkingStoredVersion: true) {
+            throw SettingsMigrationError.unsupportedFutureVersion(found: future.found, supported: future.supported)
         }
         notify(normalized, generation: generation, observers: observers)
         return normalized
@@ -629,28 +614,30 @@ public final class SettingsStore: @unchecked Sendable {
         generation: UInt64,
         checkingStoredVersion: Bool = false
     ) -> FutureVersionGuard? {
-        // Keep the stored-version check and write contiguous for this key. The recursive
-        // lock also lets a synchronous defaults observer save again on this thread.
-        let future = persistenceLock.withLock { () -> FutureVersionGuard? in
+        // Serialize writes from this store. Recursion lets synchronous defaults observers
+        // save again on the writer's thread. Backups run outside this lock.
+        let future = persistenceLock.withLock { () -> (version: Int, data: Data)? in
             guard generation > lastPersistedGeneration else { return nil }
             if checkingStoredVersion,
                let storedData = userDefaults.data(forKey: storageKey),
                let version = try? migrator.detectSchemaVersion(in: storedData),
                version > migrator.targetVersion {
-                let supported = migrator.targetVersion
-                recordLoadFailure(
-                    SettingsMigrationError.unsupportedFutureVersion(found: version, supported: supported),
-                    data: storedData,
-                    expectedGeneration: generation
-                )
-                return FutureVersionGuard(found: version, supported: supported)
+                return (version, storedData)
             }
             // Publish the generation before set can invoke an observer that saves a newer one.
             lastPersistedGeneration = generation
             userDefaults.set(data, forKey: storageKey)
             return nil
         }
-        if let future { return future }
+        if let future {
+            let supported = migrator.targetVersion
+            recordLoadFailure(
+                SettingsMigrationError.unsupportedFutureVersion(found: future.version, supported: supported),
+                data: future.data,
+                expectedGeneration: generation
+            )
+            return FutureVersionGuard(found: future.version, supported: supported)
+        }
         state.withLock { current in
             guard let pending = current.pendingSave, pending.generation <= generation else { return }
             pending.work.cancel()

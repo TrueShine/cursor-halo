@@ -48,12 +48,12 @@ struct SettingsStoreTests {
         #expect(defaults.data(forKey: "outer") == outerData)
     }
 
-    @Test(arguments: [true, false])
-    func synchronousDefaultsObserverCanWaitForAnotherKey(sameDomain: Bool) throws {
+    @Test(arguments: [(true, false), (false, false), (false, true)])
+    func synchronousDefaultsObserverCanWaitForAnotherStore(sameDomain: Bool, sameKey: Bool) throws {
         let (outerDefaults, outerSuite) = makeIsolatedDefaults()
         let innerSuite = sameDomain ? outerSuite : "\(outerSuite).peer"
         let outerKey = "outer-\(UUID())"
-        let innerKey = "inner-\(UUID())"
+        let innerKey = sameKey ? outerKey : "inner-\(UUID())"
         let innerDefaults = try #require(UserDefaults(suiteName: innerSuite))
         defer {
             outerDefaults.removePersistentDomain(forName: outerSuite)
@@ -85,36 +85,27 @@ struct SettingsStoreTests {
         #expect(innerDefaults.data(forKey: innerKey) == innerData)
     }
 
-    @Test func concurrentLiveFlushAndFutureSaveToSameKeyPreserveFutureData() throws {
-        for _ in 0..<20 {
-            let (defaults, suite) = makeIsolatedDefaults()
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let sameDomain = try #require(UserDefaults(suiteName: suite))
-            let key = SettingsStore.defaultStorageKey
-            let older = SettingsStore(userDefaults: defaults)
-            let newer = SettingsStore(userDefaults: sameDomain, migrator: SettingsMigrator(targetVersion: 999))
-            let future = try newer.exportJSONData(prettyPrinted: false)
-            let protection = SettingsStoreError.futureVersionProtected(found: 999, supported: SettingsSchema.currentVersion)
-            try older.updateLiveEffects { $0.spotlight.radius = 550 }
+    @Test func concurrentLiveEditsImmediateEditsAndFlushesPreserveLatestSettings() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
 
-            DispatchQueue.concurrentPerform(iterations: 2) { writer in
-                if writer == 0 {
-                    do {
-                        try older.flushPendingChanges()
-                    } catch {
-                        #expect(error as? SettingsStoreError == protection)
+        DispatchQueue.concurrentPerform(iterations: 3) { operation in
+            for value in 401...430 {
+                #expect(throws: Never.self) {
+                    switch operation {
+                    case 0: try store.updateLiveEffects { $0.spotlight.radius = Double(value) }
+                    case 1: try store.update { $0.effects.trail.isEnabled = value.isMultiple(of: 2) }
+                    default: try store.flushPendingChanges()
                     }
-                } else {
-                    #expect(throws: Never.self) { try newer.save() }
                 }
             }
-
-            #expect(defaults.data(forKey: key) == future)
-            if older.isWriteBlockedForFutureVersion {
-                let backupKey = try #require(older.lastBackupKey)
-                #expect(defaults.data(forKey: backupKey) == future)
-            }
         }
+
+        try store.flushPendingChanges()
+        #expect(store.settings.effects.spotlight.radius == 430)
+        #expect(store.settings.effects.trail.isEnabled)
+        #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
     }
 
     @Test("Saves and loads settings across store instances via UserDefaults")
@@ -229,6 +220,25 @@ struct SettingsStoreTests {
         #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
     }
 
+    @Test func reloadPreservesFutureVersionWrittenDuringMigration() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let newer = SettingsStore(userDefaults: defaults, migrator: .init(targetVersion: 999))
+        let migration = ClosureMigrationStep(fromVersion: 0, toVersion: 1) { data in
+            try newer.save()
+            return try LegacyV0ToV1Migration().migrate(data)
+        }
+        let store = SettingsStore(userDefaults: defaults, migrator: .init(steps: [migration]))
+        defaults.set(Data(#"{"isMasterEnabled":false}"#.utf8), forKey: SettingsStore.defaultStorageKey)
+
+        let error = SettingsMigrationError.unsupportedFutureVersion(found: 999, supported: SettingsSchema.currentVersion)
+        #expect(throws: error) { try store.reload() }
+        let future = try newer.exportJSONData(prettyPrinted: false)
+        #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+        let backupKey = try #require(store.lastBackupKey)
+        #expect(defaults.data(forKey: backupKey) == future)
+    }
+
     @Test func quittingWithPendingLiveEditsPreservesFutureVersion() throws {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -240,6 +250,8 @@ struct SettingsStoreTests {
         }
         #expect(store.isWriteBlockedForFutureVersion)
         #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+        let backupKey = try #require(store.lastBackupKey)
+        #expect(defaults.data(forKey: backupKey) == future)
 
         try store.resetToDefaults()
         try store.flushPendingChanges()
@@ -261,6 +273,8 @@ struct SettingsStoreTests {
 
         #expect(store.isWriteBlockedForFutureVersion)
         #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+        let backupKey = try #require(store.lastBackupKey)
+        #expect(defaults.data(forKey: backupKey) == future)
         try store.flushPendingChanges()
     }
 
