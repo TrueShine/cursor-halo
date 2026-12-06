@@ -1,5 +1,7 @@
 # Cursor Halo for Windows 11
 
+**English** · [한국어](WINDOWS.ko.md)
+
 The first Windows release targets x64 Windows 11. It is published as [Cursor Halo for Windows 0.1.0](https://github.com/TrueShine/cursor-halo/releases/tag/windows-v0.1.0) with the [per-user installer](https://github.com/TrueShine/cursor-halo/releases/download/windows-v0.1.0/CursorHalo-0.1.0-windows-x64-setup.exe), the [portable ZIP](https://github.com/TrueShine/cursor-halo/releases/download/windows-v0.1.0/CursorHalo-0.1.0-windows-x64.zip), and the [SHA-256 manifest](https://github.com/TrueShine/cursor-halo/releases/download/windows-v0.1.0/CursorHalo-0.1.0-windows-x64.sha256). The portable ZIP and the installer include the .NET 10 Desktop Runtime and run without a separate .NET installation. [Microsoft's .NET publishing overview](https://learn.microsoft.com/en-us/dotnet/core/deploying/)
 
 ## Install or run portable
