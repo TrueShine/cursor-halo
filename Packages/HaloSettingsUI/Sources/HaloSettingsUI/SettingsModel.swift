@@ -6,10 +6,17 @@ import SwiftUI
 @MainActor
 @Observable
 final class SettingsModel {
+    private struct SliderEdit: Equatable {
+        let original: Double
+        let value: Double
+    }
+
     let store: SettingsStore
     private let hotkeys: HotkeyManager
     @ObservationIgnored private var observation: SettingsObservationToken?
     @ObservationIgnored private var suspendedBindings: HotkeyBindings?
+    @ObservationIgnored private var effectsReplacementRevision: UInt64
+    private var sliderEdits: [WritableKeyPath<EffectSettings, Double>: SliderEdit] = [:]
 
     private(set) var settings: CursorHaloSettings
     private(set) var isWriteProtected: Bool
@@ -21,7 +28,9 @@ final class SettingsModel {
     init(store: SettingsStore, hotkeys: HotkeyManager) {
         self.store = store
         self.hotkeys = hotkeys
-        settings = store.settings
+        let snapshot = store.effectEditingSnapshot
+        settings = snapshot.settings
+        effectsReplacementRevision = snapshot.replacementRevision
         isWriteProtected = store.isWriteBlockedForFutureVersion
         observation = store.addObserver { [weak self] _ in
             Task { @MainActor in self?.refreshFromStore() }
@@ -42,12 +51,43 @@ final class SettingsModel {
 
     func sliderBinding(_ keyPath: WritableKeyPath<EffectSettings, Double>) -> Binding<Double> {
         Binding {
-            self.settings.effects[keyPath: keyPath]
+            self.sliderEdits[keyPath]?.value ?? self.settings.effects[keyPath: keyPath]
         } set: { newValue in
-            self.perform {
-                try self.store.updateLiveEffects { $0[keyPath: keyPath] = newValue }
-            }
+            guard !self.isWriteProtected else { return }
+            let original = self.settings.effects[keyPath: keyPath]
+            let edit = newValue == original ? nil : SliderEdit(original: original, value: newValue)
+            guard self.sliderEdits[keyPath] != edit else { return }
+            self.sliderEdits[keyPath] = edit
         }
+    }
+
+    var hasSliderEdits: Bool { !sliderEdits.isEmpty }
+
+    var previewEffects: EffectSettings {
+        var preview = settings.effects
+        for (keyPath, edit) in sliderEdits { preview[keyPath: keyPath] = edit.value }
+        return preview.clamped()
+    }
+
+    func applySliderEdits() {
+        refreshFromStore()
+        guard hasSliderEdits else { return }
+        let edits = sliderEdits
+        do {
+            try store.applyEffectEdits(replacementRevision: effectsReplacementRevision) { effects in
+                for (keyPath, edit) in edits where effects[keyPath: keyPath] == edit.original {
+                    effects[keyPath: keyPath] = edit.value
+                }
+            }
+            discardSliderEdits()
+        } catch {
+            reportError(error, fallback: "효과 설정을 적용하지 못했습니다. 다시 시도해 주세요.")
+        }
+        refreshFromStore()
+    }
+
+    func discardSliderEdits() {
+        if hasSliderEdits { sliderEdits.removeAll() }
     }
 
     func applyPreset(_ id: String) {
@@ -178,7 +218,15 @@ final class SettingsModel {
     }
 
     private func refreshFromStore() {
-        let updated = store.settings
+        let snapshot = store.effectEditingSnapshot
+        let updated = snapshot.settings
+        if effectsReplacementRevision != snapshot.replacementRevision {
+            effectsReplacementRevision = snapshot.replacementRevision
+            discardSliderEdits()
+        } else if updated.effects != settings.effects, hasSliderEdits {
+            let validEdits = sliderEdits.filter { updated.effects[keyPath: $0.key] == $0.value.original }
+            if validEdits != sliderEdits { sliderEdits = validEdits }
+        }
         let bindingsChanged = updated.hotkeys != settings.hotkeys
         if updated != settings { settings = updated }
         let protected = store.isWriteBlockedForFutureVersion

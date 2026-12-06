@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 
 /// Shared color lookup tables keep color conversion out of the trail's sampling loop.
-@MainActor struct TrailPalette {
-    static let rainbow = TrailPalette(colors: (0..<2048).map { rainbowColor(phase: Double($0) / 2048) })
+public struct TrailPalette: Sendable {
+    @MainActor public static let rainbow = TrailPalette(colors: (0..<2048).map { rainbowColor(phase: Double($0) / 2048) })
 
     private static let sunset = TrailPalette(stops: [0xA62C81, 0xF45155, 0xFFAD57, 0xFFD089, 0xF45155])
     private static let ocean = TrailPalette(stops: [0x2043AB, 0x008BC7, 0x12C7B0, 0x8EEDE2, 0x008BC7])
@@ -32,7 +32,7 @@ import Foundation
         }
     }
 
-    static func gradient(_ preset: TrailSettings.GradientPreset) -> TrailPalette {
+    public static func gradient(_ preset: TrailSettings.GradientPreset) -> TrailPalette {
         switch preset {
         case .sunset: sunset
         case .ocean: ocean
@@ -41,7 +41,7 @@ import Foundation
         }
     }
 
-    func color(at phase: Double) -> CGColor {
+    public func color(at phase: Double) -> CGColor {
         let offset = Int(((phase - floor(phase)) * Double(colors.count)).rounded())
         return colors[offset % colors.count]
     }

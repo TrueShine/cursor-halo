@@ -77,6 +77,7 @@ public final class SettingsStore: @unchecked Sendable {
 
         var settings: CursorHaloSettings
         var generation: UInt64 = 0
+        var effectsReplacementRevision: UInt64 = 0
         var lastLoadError: Error?
         var lastBackupKey: String?
         var futureVersionGuard: FutureVersionGuard?
@@ -180,6 +181,7 @@ public final class SettingsStore: @unchecked Sendable {
                 guard current.futureVersionGuard == nil else { return nil }
                 current.settings = normalized
                 current.generation += 1
+                current.effectsReplacementRevision = current.generation
                 return (current.generation, Array(current.observers.values))
             }
 
@@ -205,6 +207,22 @@ public final class SettingsStore: @unchecked Sendable {
         state.withLock { $0.futureVersionGuard != nil }
     }
 
+    /// Reads the settings and the revision of their last wholesale effect replacement together.
+    public var effectEditingSnapshot: (settings: CursorHaloSettings, replacementRevision: UInt64) {
+        state.withLock { ($0.settings, $0.effectsReplacementRevision) }
+    }
+
+    /// Commits an edit once, unless a preset or settings replacement has superseded its draft.
+    public func applyEffectEdits(
+        replacementRevision: UInt64,
+        _ transform: (inout EffectSettings) -> Void
+    ) throws {
+        try update(deferSave: false, replacementRevision: replacementRevision) { settings in
+            transform(&settings.effects)
+            settings.effects = settings.effects.clamped()
+        }
+    }
+
     /// Atomically mutates settings, persists the updated snapshot, and notifies observers.
     ///
     /// `transform` executes outside internal locks, so reading properties such as `store.settings`,
@@ -228,17 +246,21 @@ public final class SettingsStore: @unchecked Sendable {
 
     @discardableResult
     private func update(
-        deferSave: Bool, _ transform: (inout CursorHaloSettings) -> Void
+        deferSave: Bool,
+        replacementRevision: UInt64? = nil,
+        _ transform: (inout CursorHaloSettings) -> Void
     ) throws -> CursorHaloSettings {
         while true {
-            let (baseSettings, baseGeneration) = try state.withLock { current -> (CursorHaloSettings, UInt64) in
+            let (baseSettings, baseGeneration, currentRevision) = try state.withLock { current in
                 try Self.checkFutureVersionGuard(current.futureVersionGuard)
-                return (current.settings, current.generation)
+                return (current.settings, current.generation, current.effectsReplacementRevision)
             }
+            if let replacementRevision, replacementRevision != currentRevision { return baseSettings }
 
             var copy = baseSettings
             transform(&copy)
             let updated = copy
+            if replacementRevision != nil, updated == baseSettings { return baseSettings }
             let encoded = deferSave ? nil : try migrator.encode(updated, prettyPrinted: false)
 
             let commit = try state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void])? in
@@ -335,6 +357,7 @@ public final class SettingsStore: @unchecked Sendable {
                 current.lastLoadError = nil
                 current.futureVersionGuard = nil
                 current.generation += 1
+                current.effectsReplacementRevision = current.generation
                 return NotifyState.Payload(
                     generation: current.generation,
                     settings: snapshot,
@@ -374,6 +397,7 @@ public final class SettingsStore: @unchecked Sendable {
             current.lastLoadError = nil
             current.futureVersionGuard = nil
             current.generation += 1
+            current.effectsReplacementRevision = current.generation
             return (current.generation, Array(current.observers.values))
         }
         persistEncoded(encoded, generation: generation)
@@ -446,6 +470,7 @@ public final class SettingsStore: @unchecked Sendable {
                 current.settings.activePresetID = preset.id
             }
             current.generation += 1
+            if activate && effects != nil { current.effectsReplacementRevision = current.generation }
             return (preset, current.settings, current.generation, Array(current.observers.values))
         }
 
@@ -491,10 +516,13 @@ public final class SettingsStore: @unchecked Sendable {
                 target.associatedBundleIDs = associatedBundleIDs
             }
             current.settings.presets[index] = target
+            current.generation += 1
             if effects != nil, current.settings.activePresetID == id {
+                if current.settings.effects != target.effects {
+                    current.effectsReplacementRevision = current.generation
+                }
                 current.settings.effects = target.effects
             }
-            current.generation += 1
             return (target, current.settings, current.generation, Array(current.observers.values))
         }
 
@@ -532,6 +560,7 @@ public final class SettingsStore: @unchecked Sendable {
             current.settings.effects = preset.effects.clamped()
             current.settings.activePresetID = preset.id
             current.generation += 1
+            current.effectsReplacementRevision = current.generation
             return (preset, current.settings, current.generation, Array(current.observers.values))
         }
 
@@ -583,10 +612,11 @@ public final class SettingsStore: @unchecked Sendable {
             } else {
                 current.settings.presets.insert(factory, at: 0)
             }
+            current.generation += 1
             if current.settings.activePresetID == factory.id {
                 current.settings.effects = factory.effects
+                current.effectsReplacementRevision = current.generation
             }
-            current.generation += 1
             return (current.settings, current.generation, Array(current.observers.values))
         }
 
@@ -616,6 +646,7 @@ public final class SettingsStore: @unchecked Sendable {
             current.lastLoadError = nil
             current.futureVersionGuard = nil
             current.generation += 1
+            current.effectsReplacementRevision = current.generation
             return (current.generation, Array(current.observers.values))
         }
         persistEncoded(encoded, generation: generation)
