@@ -220,21 +220,86 @@ struct SettingsStoreTests {
         #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
     }
 
-    @Test func reloadPreservesFutureVersionWrittenDuringMigration() throws {
+    enum ReloadScenario: CaseIterable {
+        case success, futureAlreadyStored, futureDuringMigration, futureAfterEditDuringMigration
+    }
+
+    @Test(arguments: ReloadScenario.allCases)
+    func reloadPublishesSettingsOnlyOnSuccess(_ scenario: ReloadScenario) throws {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let newer = SettingsStore(userDefaults: defaults, migrator: .init(targetVersion: 999))
+        let edit = OSAllocatedUnfairLock<(@Sendable () throws -> Void)?>(initialState: nil)
         let migration = ClosureMigrationStep(fromVersion: 0, toVersion: 1) { data in
-            try newer.save()
+            let editSettings = edit.withLock { $0 }
+            try editSettings?()
+            if scenario == .futureDuringMigration || scenario == .futureAfterEditDuringMigration {
+                try newer.save()
+            }
             return try LegacyV0ToV1Migration().migrate(data)
         }
-        let store = SettingsStore(userDefaults: defaults, migrator: .init(steps: [migration]))
-        defaults.set(Data(#"{"isMasterEnabled":false}"#.utf8), forKey: SettingsStore.defaultStorageKey)
+        let center = NotificationCenter()
+        let store = SettingsStore(userDefaults: defaults, migrator: .init(steps: [migration]), notificationCenter: center)
+        try store.update { $0.effects.spotlight.radius = 444 }
+        let before = store.settings
+        let callbacks = OSAllocatedUnfairLock(initialState: [CursorHaloSettings]())
+        let notifications = OSAllocatedUnfairLock(initialState: [CursorHaloSettings?]())
+        let observation = store.addObserver { snapshot in
+            callbacks.withLock { $0.append(snapshot) }
+        }
+        let notification = center.addObserver(forName: .cursorHaloSettingsDidChange, object: store, queue: nil) { note in
+            let snapshot = note.userInfo?["settings"] as? CursorHaloSettings
+            notifications.withLock { $0.append(snapshot) }
+        }
+        defer {
+            observation.cancel()
+            center.removeObserver(notification)
+        }
+
+        if scenario == .futureAfterEditDuringMigration {
+            edit.withLock { action in
+                action = { [weak store] in
+                    try store?.update { $0.effects.spotlight.radius = 445 }
+                }
+            }
+        }
+        let key = SettingsStore.defaultStorageKey
+        if scenario == .futureAlreadyStored {
+            try newer.save()
+        } else {
+            defaults.set(Data(#"{"isMasterEnabled":false}"#.utf8), forKey: key)
+        }
+
+        if scenario == .success {
+            let reloaded = try store.reload()
+            #expect(reloaded.effects.spotlight.radius == 160)
+            #expect(!reloaded.isMasterEnabled)
+            #expect(store.settings == reloaded)
+            let persisted = try #require(defaults.data(forKey: key))
+            #expect(try SettingsMigrator().detectSchemaVersion(in: persisted) == SettingsSchema.currentVersion)
+            #expect(SettingsStore(userDefaults: defaults).settings == reloaded)
+            #expect(callbacks.withLock { $0 } == [reloaded])
+            #expect(notifications.withLock { $0 } == [reloaded])
+            return
+        }
 
         let error = SettingsMigrationError.unsupportedFutureVersion(found: 999, supported: SettingsSchema.currentVersion)
         #expect(throws: error) { try store.reload() }
+        var expected = before
+        let expectedNotifications: [CursorHaloSettings]
+        if scenario == .futureAfterEditDuringMigration {
+            expected.effects.spotlight.radius = 445
+            expectedNotifications = [expected]
+        } else {
+            expectedNotifications = []
+        }
+        #expect(store.settings == expected)
+        #expect(callbacks.withLock { $0 } == expectedNotifications)
+        #expect(notifications.withLock { $0 } == expectedNotifications.map(Optional.some))
+        #expect(store.lastLoadError as? SettingsMigrationError == error)
+        #expect(store.isWriteBlockedForFutureVersion)
         let future = try newer.exportJSONData(prettyPrinted: false)
-        #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+        #expect(defaults.data(forKey: key) == future)
         let backupKey = try #require(store.lastBackupKey)
         #expect(defaults.data(forKey: backupKey) == future)
     }

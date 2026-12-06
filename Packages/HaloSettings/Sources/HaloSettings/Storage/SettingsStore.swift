@@ -59,6 +59,16 @@ public final class SettingsStore: @unchecked Sendable {
         let supported: Int
     }
 
+    private struct StoredFutureVersion: Error {
+        let protection: FutureVersionGuard
+        let data: Data
+        let generation: UInt64
+
+        var error: SettingsMigrationError {
+            .unsupportedFutureVersion(found: protection.found, supported: protection.supported)
+        }
+    }
+
     private struct State {
         struct PendingSave: @unchecked Sendable {
             let generation: UInt64
@@ -294,7 +304,7 @@ public final class SettingsStore: @unchecked Sendable {
         persistEncoded(encoded, generation: generation)
     }
 
-    /// Reloads and migrates settings from `UserDefaults`, throwing on decoding or migration failure.
+    /// Reloads and migrates settings from `UserDefaults`, preserving current settings on failure.
     @discardableResult
     public func reload() throws -> CursorHaloSettings {
         do {
@@ -302,41 +312,57 @@ public final class SettingsStore: @unchecked Sendable {
         } catch SettingsStoreError.futureVersionProtected(let found, let supported) {
             throw SettingsMigrationError.unsupportedFutureVersion(found: found, supported: supported)
         }
-        guard let storedData = userDefaults.data(forKey: storageKey) else {
-            let defaults = CursorHaloSettings.default
-            let (generation, observers) = state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void]) in
-                current.settings = defaults
+        let snapshot: CursorHaloSettings
+        let encoded: Data?
+        if let storedData = userDefaults.data(forKey: storageKey) {
+            let result: SettingsMigrationResult
+            do {
+                result = try migrator.decodeAndMigrate(storedData)
+            } catch {
+                recordLoadFailure(error, data: storedData)
+                throw error
+            }
+            snapshot = Self.normalize(result.settings)
+            encoded = result.didMigrate ? try migrator.encode(snapshot, prettyPrinted: false) : nil
+        } else {
+            snapshot = .default
+            encoded = nil
+        }
+
+        func commit() -> NotifyState.Payload {
+            state.withLock { current in
+                current.settings = snapshot
                 current.lastLoadError = nil
                 current.futureVersionGuard = nil
                 current.generation += 1
-                return (current.generation, Array(current.observers.values))
+                return NotifyState.Payload(
+                    generation: current.generation,
+                    settings: snapshot,
+                    observers: Array(current.observers.values)
+                )
             }
-            notify(defaults, generation: generation, observers: observers)
-            return defaults
         }
 
-        let result: SettingsMigrationResult
-        do {
-            result = try migrator.decodeAndMigrate(storedData)
-        } catch {
-            recordLoadFailure(error, data: storedData)
-            throw error
+        let change: NotifyState.Payload
+        if let encoded {
+            do {
+                change = try persistenceLock.withLock {
+                    // Check storage before publishing a migrated snapshot to memory.
+                    let generation = state.withLock { $0.generation }
+                    if let future = storedFutureVersion(expectedGeneration: generation) { throw future }
+                    let change = commit()
+                    persistEncoded(encoded, generation: change.generation)
+                    return change
+                }
+            } catch let future as StoredFutureVersion {
+                recordLoadFailure(future.error, data: future.data, expectedGeneration: future.generation)
+                throw future.error
+            }
+        } else {
+            change = commit()
         }
-
-        let normalized = Self.normalize(result.settings)
-        let encoded = result.didMigrate ? try migrator.encode(normalized, prettyPrinted: false) : nil
-        let (generation, observers) = state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void]) in
-            current.settings = normalized
-            current.lastLoadError = nil
-            current.futureVersionGuard = nil
-            current.generation += 1
-            return (current.generation, Array(current.observers.values))
-        }
-        if let encoded, let future = persistEncoded(encoded, generation: generation, checkingStoredVersion: true) {
-            throw SettingsMigrationError.unsupportedFutureVersion(found: future.found, supported: future.supported)
-        }
-        notify(normalized, generation: generation, observers: observers)
-        return normalized
+        notify(change.settings, generation: change.generation, observers: change.observers)
+        return snapshot
     }
 
     /// Resets all settings and presets back to factory defaults, lifting any future-version write lock.
@@ -616,13 +642,10 @@ public final class SettingsStore: @unchecked Sendable {
     ) -> FutureVersionGuard? {
         // Serialize writes from this store. Recursion lets synchronous defaults observers
         // save again on the writer's thread. Backups run outside this lock.
-        let future = persistenceLock.withLock { () -> (version: Int, data: Data)? in
+        let future = persistenceLock.withLock { () -> StoredFutureVersion? in
             guard generation > lastPersistedGeneration else { return nil }
-            if checkingStoredVersion,
-               let storedData = userDefaults.data(forKey: storageKey),
-               let version = try? migrator.detectSchemaVersion(in: storedData),
-               version > migrator.targetVersion {
-                return (version, storedData)
+            if checkingStoredVersion, let future = storedFutureVersion(expectedGeneration: generation) {
+                return future
             }
             // Publish the generation before set can invoke an observer that saves a newer one.
             lastPersistedGeneration = generation
@@ -630,13 +653,8 @@ public final class SettingsStore: @unchecked Sendable {
             return nil
         }
         if let future {
-            let supported = migrator.targetVersion
-            recordLoadFailure(
-                SettingsMigrationError.unsupportedFutureVersion(found: future.version, supported: supported),
-                data: future.data,
-                expectedGeneration: generation
-            )
-            return FutureVersionGuard(found: future.version, supported: supported)
+            recordLoadFailure(future.error, data: future.data, expectedGeneration: future.generation)
+            return future.protection
         }
         state.withLock { current in
             guard let pending = current.pendingSave, pending.generation <= generation else { return }
@@ -644,6 +662,17 @@ public final class SettingsStore: @unchecked Sendable {
             current.pendingSave = nil
         }
         return nil
+    }
+
+    private func storedFutureVersion(expectedGeneration: UInt64) -> StoredFutureVersion? {
+        guard let data = userDefaults.data(forKey: storageKey),
+              let version = try? migrator.detectSchemaVersion(in: data),
+              version > migrator.targetVersion else { return nil }
+        return StoredFutureVersion(
+            protection: FutureVersionGuard(found: version, supported: migrator.targetVersion),
+            data: data,
+            generation: expectedGeneration
+        )
     }
 
     private func recordLoadFailure(_ error: Error, data: Data, expectedGeneration: UInt64? = nil) {
