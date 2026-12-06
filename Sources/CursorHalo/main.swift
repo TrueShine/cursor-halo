@@ -38,7 +38,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var monitors: [Any] = []
     var hotkeyErrors: [HotkeyAction: HotkeyError] = [:]
     private var lastRequestedHotkeys: HotkeyBindings?
-    lazy var settingsWindow = SettingsWindowController(store: store, hotkeys: hotkeys)
+    lazy var settingsWindow = SettingsWindowController(
+        store: store,
+        hotkeys: hotkeys,
+        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    )
     var shownTarget: DisplayTargetMode?
     /// 이동은 표시 프레임 간격에 최신 한 건만 반영한다. 간격 안에 몰린 이동만 미뤘다가 한 번 처리하고,
     /// 상시 타이머·디스플레이 링크를 두지 않아 정지 CPU 0 을 지킨다.
