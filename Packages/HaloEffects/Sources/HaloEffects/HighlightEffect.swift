@@ -14,10 +14,13 @@ import QuartzCore
     private let shape = CAShapeLayer()
     private var point: CGPoint?
     private var visibleOpacity: Float = 0
+    private var idleFade: CABasicAnimation?
+    private var idleFadeDelay: TimeInterval = 0
 
     public init(settings: HighlightSettings = .init(), enabled: Bool = true) {
         self.settings = settings
         isEnabled = enabled
+        shape.actions = ["position": NSNull(), "hidden": NSNull(), "opacity": NSNull()]
         shape.isHidden = true
         surface.layer.addSublayer(shape)
         applyStyle()
@@ -38,13 +41,21 @@ import QuartzCore
     public func update(point: CGPoint, time: TimeInterval) {
         guard point.isFinite, point != self.point else { return }
         self.point = point
-        if isEnabled { render() }
+        guard isEnabled else { return }
+        if shape.isHidden {
+            render()
+        } else {
+            shape.position = point
+            restartIdleFade()
+        }
     }
 
     public func handleClick(button: CursorButton, point: CGPoint) {
-        guard point.isFinite else { return }
-        self.point = point
-        if isEnabled { render() }
+        if point == self.point {
+            if !shape.isHidden { restartIdleFade() }
+        } else {
+            update(point: point, time: 0)
+        }
     }
 
     public func clearCursor() {
@@ -60,30 +71,26 @@ import QuartzCore
     }
 
     private func render() {
-        withoutImplicitAnimations {
-            shape.removeAnimation(forKey: "idleFade")
-            guard isEnabled, let point, surface.layer.superlayer != nil else {
+        guard isEnabled, let point, surface.layer.superlayer != nil else {
+            if !shape.isHidden {
+                shape.removeAnimation(forKey: "idleFade")
                 shape.isHidden = true
-                return
             }
-
-            shape.position = point
-            shape.isHidden = false
-            shape.opacity = visibleOpacity
-
-            if let delay = settings.idleFadeDelay, visibleOpacity > 0 {
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = visibleOpacity
-                fade.toValue = 0
-                fade.beginTime = shape.convertTime(
-                    CACurrentMediaTime() + clamped(delay, to: 0...3600, fallback: 3), from: nil
-                )
-                fade.duration = clamped(settings.idleFadeDuration, to: 0.01...10, fallback: 0.3)
-                fade.fillMode = .backwards
-                shape.opacity = 0
-                shape.add(fade, forKey: "idleFade")
-            }
+            return
         }
+
+        if shape.position != point { shape.position = point }
+        if shape.isHidden { shape.isHidden = false }
+        let opacity: Float = idleFade == nil ? visibleOpacity : 0
+        if shape.opacity != opacity { shape.opacity = opacity }
+        if idleFade == nil { shape.removeAnimation(forKey: "idleFade") }
+        restartIdleFade()
+    }
+
+    private func restartIdleFade() {
+        guard let idleFade else { return }
+        idleFade.beginTime = shape.convertTime(CACurrentMediaTime() + idleFadeDelay, from: nil)
+        shape.add(idleFade, forKey: "idleFade")
     }
 
     private func applyStyle() {
@@ -93,6 +100,17 @@ import QuartzCore
         let isRing = settings.shape == .ring
         let center = CGPoint(x: diameter / 2, y: diameter / 2)
         visibleOpacity = Float(clamped(settings.opacity, to: 0...1, fallback: 0.35))
+        if let delay = settings.idleFadeDelay, visibleOpacity > 0 {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = visibleOpacity
+            fade.toValue = 0
+            fade.duration = clamped(settings.idleFadeDuration, to: 0.01...10, fallback: 0.3)
+            fade.fillMode = .backwards
+            idleFade = fade
+            idleFadeDelay = clamped(delay, to: 0...3600, fallback: 3)
+        } else {
+            idleFade = nil
+        }
         withoutImplicitAnimations {
             shape.bounds = CGRect(origin: .zero, size: CGSize(width: diameter, height: diameter))
             shape.path = CGPath(ellipseIn: circle(center: center, diameter: isRing ? diameter - width : diameter), transform: nil)
