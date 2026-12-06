@@ -80,7 +80,7 @@ try {
         "Runner image: $env:ImageVersion"
         "SDK: $sdk"
         "Windows SDK versions with x64 SignTool: $($kitVersions -join ', ')"
-        "Inno Setup: $((Get-Item -LiteralPath $compiler).VersionInfo.FileVersion) ($compiler)"
+        "Inno Setup compiler: $compiler"
         $runtimes
     ) | Tee-Object -FilePath (Join-Path $diagnostics 'environment.txt')
 
@@ -113,7 +113,8 @@ foreach ($required in @($exe, (Join-Path $publish 'coreclr.dll'), (Join-Path $pu
 $setupName = [System.IO.Path]::GetFileNameWithoutExtension($setup)
 & $compiler (Join-Path $PSScriptRoot 'CursorHalo.iss') "/DProductId=$productId" `
     "/DProductName=$productName" "/DProductVersion=$Version" "/DAppExe=$appExe" `
-    "/DPublishPath=$publish" "/DOutputPath=$dist" "/DSetupName=$setupName"
+    "/DPublishPath=$publish" "/DOutputPath=$dist" "/DSetupName=$setupName" 2>&1 |
+    Tee-Object -FilePath (Join-Path $diagnostics 'compiler.log')
 
 $checksums = foreach ($file in @($zip, $setup)) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
