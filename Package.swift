@@ -5,6 +5,8 @@ let package = Package(
     name: "CursorHalo",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "CursorHalo", path: "Sources/CursorHalo")
+        .target(name: "HaloCore", path: "Sources/HaloCore"),
+        .executableTarget(name: "CursorHalo", dependencies: ["HaloCore"], path: "Sources/CursorHalo"),
+        .testTarget(name: "HaloCoreTests", dependencies: ["HaloCore"], path: "Tests/HaloCoreTests"),
     ]
 )

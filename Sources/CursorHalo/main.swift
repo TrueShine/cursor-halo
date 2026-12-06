@@ -1,6 +1,7 @@
 // Cursor Halo — M0 기술 검증 프로토타입.
 // 모니터마다 투명 오버레이 창 + 전역 마우스 모니터로 하이라이트 원 하나, 클릭 물결 하나.
 import AppKit
+import HaloCore
 
 let highlightDiameter: CGFloat = 56
 let highlightColor = NSColor(srgbRed: 1, green: 0.83, blue: 0, alpha: 0.35)   // #FFD400 35%
@@ -12,6 +13,7 @@ let rightClickColor = NSColor(srgbRed: 1, green: 0.62, blue: 0.04, alpha: 0.8) /
 /// 화면 하나를 덮는 투명 창. 입력은 전부 아래 앱으로 통과.
 final class OverlayWindow: NSWindow {
     let highlight = CAShapeLayer()
+    private var shownAt: CGPoint?
 
     init(screen: NSScreen, level: NSWindow.Level) {
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -36,13 +38,13 @@ final class OverlayWindow: NSWindow {
         view.layer!.addSublayer(highlight)
     }
 
-    /// p: 이 창 기준 로컬 좌표(좌하단 원점). nil 이면 커서가 이 화면에 없음.
+    /// p: 이 창 기준 로컬 좌표(좌하단 원점). nil 이면 원이 이 화면에 걸치지 않음.
+    /// 바뀐 게 없으면 레이어를 건드리지 않는다 (커서가 없는 화면은 이동 중에도 갱신 0회).
     func move(to p: CGPoint?) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        guard p != shownAt else { return }
+        shownAt = p
         highlight.isHidden = (p == nil)
         if let p { highlight.position = p }
-        CATransaction.commit()
     }
 
     func ripple(at p: CGPoint, color: NSColor) {
@@ -74,10 +76,12 @@ final class OverlayWindow: NSWindow {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     var windows: [OverlayWindow] = []
+    var frames: [CGRect] = []
     var monitor: Any?
+    var localMonitor: Any?
     var level: NSWindow.Level = .statusBar
     let toggleItem = NSMenuItem(title: "효과 켜기", action: #selector(toggle), keyEquivalent: "")
     var levelItems: [NSMenuItem] = []
@@ -105,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(levelRoot)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         statusItem.menu = menu
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
@@ -113,6 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         setEnabled(true)
     }
+
+    // 메뉴가 열려 있는 동안은 메뉴가 이벤트를 직접 추적하므로, 닫힐 때 커서 위치를 다시 맞춘다.
+    func menuDidClose(_ menu: NSMenu) { if monitor != nil { handle(nil) } }
 
     @objc func toggle() { setEnabled(monitor == nil) }
 
@@ -126,15 +134,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if on {
             rebuildWindows()
             // 마우스 이벤트만 받는 전역 모니터 — 키 입력을 쓰지 않으므로 손쉬운 사용 권한이 필요 없다.
-            monitor = NSEvent.addGlobalMonitorForEvents(matching: [
+            let mask: NSEvent.EventTypeMask = [
                 .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
                 .leftMouseDown, .rightMouseDown,
-            ]) { [weak self] event in
+            ]
+            monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
                 MainActor.assumeIsolated { self?.handle(event) }
             }
+            // 전역 모니터는 이 앱(메뉴바 아이콘 등)으로 가는 이벤트를 못 보므로 로컬 모니터를 함께 둔다.
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                MainActor.assumeIsolated { self?.handle(event) }
+                return event
+            }
         } else {
-            if let monitor { NSEvent.removeMonitor(monitor) }
+            [monitor, localMonitor].compactMap { $0 }.forEach(NSEvent.removeMonitor)
             monitor = nil
+            localMonitor = nil
             windows.forEach { $0.orderOut(nil) }
             windows = []
         }
@@ -149,24 +164,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func rebuildWindows() {
         windows.forEach { $0.orderOut(nil) }
         windows = NSScreen.screens.map { OverlayWindow(screen: $0, level: level) }
+        frames = windows.map(\.frame)
         windows.forEach { $0.orderFrontRegardless() }
         handle(nil)
     }
 
-    /// NSEvent.mouseLocation 은 전역 좌표(주 모니터 좌하단 원점, 모든 모니터 공통).
-    /// 각 창의 frame.origin 을 빼면 그 창의 로컬 좌표가 된다.
+    func moveHighlight(to global: CGPoint) {
+        let spots = OverlayGeometry.placements(center: global, radius: highlightDiameter / 2, screens: frames)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (i, w) in windows.enumerated() { w.move(to: spots[i]) }
+        CATransaction.commit()
+    }
+
+    /// 위치는 이벤트 자체에서 읽는다 (콜백 시점의 커서 위치가 아니라 클릭이 일어난 곳).
+    /// 전역 모니터 이벤트는 window 가 nil 이라 locationInWindow 가 곧 전역 AppKit 좌표다.
     func handle(_ event: NSEvent?) {
-        let global = NSEvent.mouseLocation
-        for w in windows {
-            let inside = NSMouseInRect(global, w.frame, false)
-            let local = CGPoint(x: global.x - w.frame.minX, y: global.y - w.frame.minY)
-            w.move(to: inside ? local : nil)
-            guard inside, let event else { continue }
-            switch event.type {
-            case .leftMouseDown: w.ripple(at: local, color: leftClickColor)
-            case .rightMouseDown: w.ripple(at: local, color: rightClickColor)
-            default: break
-            }
+        let global = event.map { e in e.window.map { $0.convertPoint(toScreen: e.locationInWindow) } ?? e.locationInWindow }
+            ?? NSEvent.mouseLocation
+        let color: NSColor
+        switch event?.type {
+        case .leftMouseDown?: color = leftClickColor
+        case .rightMouseDown?: color = rightClickColor
+        default: return moveHighlight(to: global)
+        }
+        moveHighlight(to: global)
+        // 물결은 최대 크기 기준으로 걸치는 모든 화면에 같은 전역 중심으로 동시에 시작한다.
+        for (i, p) in OverlayGeometry.placements(center: global, radius: rippleDiameter / 2 + 2, screens: frames) {
+            windows[i].ripple(at: p, color: color)
         }
     }
 }
