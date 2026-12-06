@@ -4,15 +4,24 @@
 
 [![Latest release](https://img.shields.io/github/v/release/TrueShine/cursor-halo)](https://github.com/TrueShine/cursor-halo/releases) [![CI status](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml) ![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-blue?logo=apple)
 
-A macOS menu bar app with cursor highlighting, click ripples, a spotlight, and cursor trails.
+Cursor highlighting, click ripples, a spotlight, and cursor trails. Cursor Halo runs as a menu bar app on macOS and, from Windows 0.1.0, as a system tray app on Windows 11 x64.
 
-**[Installation guide](docs/INSTALL.md)** (in Korean) · [Download the latest release](https://github.com/TrueShine/cursor-halo/releases/latest) · [Release notes](docs/RELEASE_NOTES.md)
+## Download
+
+| Platform | Download | Installation |
+| --- | --- | --- |
+| macOS 14 or later | [Latest macOS release](https://github.com/TrueShine/cursor-halo/releases/latest) (v0.1.2) | **[Installation guide](docs/INSTALL.md)** (in Korean) |
+| Windows 11 x64 | [Cursor Halo for Windows 0.1.0](https://github.com/TrueShine/cursor-halo/releases/tag/windows-v0.1.0) | **[Windows installation guide](docs/WINDOWS.md)** |
+
+The Windows release has a per-user installer (`CursorHalo-0.1.0-windows-x64-setup.exe`), a portable ZIP (`CursorHalo-0.1.0-windows-x64.zip`), and a SHA-256 manifest (`CursorHalo-0.1.0-windows-x64.sha256`). Both packages include the .NET runtime. The Windows files are unsigned. The release packages passed installation, removal, and startup checks on Windows Server 2025 x64 in CI. On Windows 11 ARM64 under emulation, only a separately built portable x64 package from the same Windows app sources passed a launch smoke test; the published files were not run there. Testing on physical Windows 11 x64 hardware is still pending.
+
+[macOS release notes](docs/RELEASE_NOTES.md) (in Korean)
 
 - [Project plan](docs/PLAN.md)
 - [Competitive research](docs/RESEARCH.md)
 - [M0 technical validation instructions and checklist](docs/M0-CHECKLIST.md)
 
-## Build and run
+## Build and run on macOS
 
 ```sh
 ./scripts/make-app.sh && open build/CursorHalo.app
