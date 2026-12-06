@@ -4,15 +4,24 @@
 
 [![최신 릴리스](https://img.shields.io/github/v/release/TrueShine/cursor-halo)](https://github.com/TrueShine/cursor-halo/releases) [![테스트 상태](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml) ![macOS 14 이상](https://img.shields.io/badge/macOS-14%2B-blue?logo=apple)
 
-macOS 메뉴바 앱 — 마우스 커서 하이라이트, 클릭 물결, 스포트라이트, 트레일 효과.
+마우스 커서 하이라이트, 클릭 물결, 스포트라이트, 트레일 효과. macOS에서는 메뉴바 앱으로, Windows 0.1.0부터는 Windows 11 x64의 시스템 트레이 앱으로 동작한다.
 
-**설치: [docs/INSTALL.md](docs/INSTALL.md)** (최신 버전은 [Releases](https://github.com/TrueShine/cursor-halo/releases/latest)) · 변경 내역: [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md)
+## 다운로드
+
+| 플랫폼 | 다운로드 | 설치 |
+| --- | --- | --- |
+| macOS 14 이상 | [macOS 최신 릴리스](https://github.com/TrueShine/cursor-halo/releases/latest) (v0.1.2) | **[설치 가이드](docs/INSTALL.md)** |
+| Windows 11 x64 | [Cursor Halo for Windows 0.1.0](https://github.com/TrueShine/cursor-halo/releases/tag/windows-v0.1.0) | **[Windows 설치 가이드](docs/WINDOWS.md)** (영어) |
+
+Windows 릴리스에는 사용자별 설치기(`CursorHalo-0.1.0-windows-x64-setup.exe`), 휴대용 ZIP(`CursorHalo-0.1.0-windows-x64.zip`), SHA-256 목록(`CursorHalo-0.1.0-windows-x64.sha256`)이 있다. 두 패키지 모두 .NET 런타임을 포함한다. Windows 파일은 서명되지 않았다. 릴리스 패키지는 CI의 Windows Server 2025 x64에서 설치·제거·실행 검사를 통과했고, 휴대용 빌드는 Windows 11 ARM64 에뮬레이션에서 스모크 테스트를 통과했다. Windows 11 x64 실기기 검증은 아직 안 했다.
+
+변경 내역(macOS): [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md)
 
 - 기획: [docs/PLAN.md](docs/PLAN.md)
 - 경쟁 조사: [docs/RESEARCH.md](docs/RESEARCH.md)
 - M0 기술 검증 실행 방법·체크리스트: [docs/M0-CHECKLIST.md](docs/M0-CHECKLIST.md)
 
-## 빌드·실행
+## macOS 빌드·실행
 
 ```sh
 ./scripts/make-app.sh && open build/CursorHalo.app
