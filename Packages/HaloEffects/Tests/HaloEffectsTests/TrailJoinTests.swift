@@ -42,21 +42,25 @@ final class TrailJoinTests: XCTestCase {
     }
 
     @MainActor func testIntermediateStraightInputPreventsABowAfterATurnAndOnRetracing() async throws {
-        for width in [8.0, 40.0] {
+        for (width, length, lastY) in [(8.0, 120.0, 120.0), (40.0, 120.0, 120.0),
+                                      (8.0, 120.0, 119.5), (40.0, 120.0, 119.5),
+                                      (40.0, 960.0, 119.5)] {
             let host = CALayer()
-            host.bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+            host.bounds = CGRect(x: 0, y: 0, width: 180 + length, height: 200)
             host.contentsScale = 2
             host.speed = 0
             let effect = TrailEffect(settings: .init(lineWidth: width), enabled: true)
             effect.attach(to: host)
 
             let start = CGPoint(x: 100, y: 120)
-            let end = CGPoint(x: 220, y: 120)
+            let end = CGPoint(x: 100 + length, y: 120)
             effect.recordLineMovement(point: CGPoint(x: 32, y: 160), time: 0)
             effect.recordLineMovement(point: start, time: 0.010)
-            for index in 1...7 {
-                effect.recordLineMovement(point: CGPoint(x: 100 + 15 * index, y: 120), time: 0.010 + Double(index) / 1_000)
+            for index in 1...6 {
+                let point = CGPoint(x: 100 + length * Double(index) / 8, y: 120)
+                effect.recordLineMovement(point: point, time: 0.010 + Double(index) / 1_000)
             }
+            effect.recordLineMovement(point: CGPoint(x: end.x - 1, y: lastY), time: 0.017)
             effect.recordLineMovement(point: end, time: 0.019)
 
             let surface = try XCTUnwrap(host.sublayers?.first)
@@ -74,12 +78,37 @@ final class TrailJoinTests: XCTestCase {
                     let initial = try XCTUnwrap(fade.fromValue as? Double)
                     mark.opacity = Float(initial * max(0, 1 - (frame - fade.beginTime) / fade.duration))
                 }
-                let outside = CGPoint(x: 160, y: 119.5 - width * 0.625)
-                let inside = CGPoint(x: 160, y: retracing ? 120 : 120 + width / 2 - 1.5)
+                let midX = start.x + length / 2
+                let outside = CGPoint(x: midX, y: 119.5 - width * 0.625)
+                let inside = CGPoint(x: midX, y: retracing ? 120 : 120 + width / 2 - 1.5)
                 XCTAssertEqual(try pixel(in: host, at: outside)[3], 0)
                 XCTAssertGreaterThan(try pixel(in: host, at: inside)[3], 160)
                 XCTAssertGreaterThan(try pixel(in: host, at: point)[3], 160)
             }
+        }
+    }
+
+    @MainActor func testDenseSShapedInputFollowsTheObservedPathAtEitherWidth() async throws {
+        for width in [8.0, 40.0] {
+            let host = CALayer()
+            host.bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+            host.speed = 0
+            let effect = TrailEffect(settings: .init(lineWidth: width), enabled: true)
+            effect.attach(to: host)
+            effect.recordLineMovement(point: CGPoint(x: 32, y: 160), time: 0)
+            effect.recordLineMovement(point: CGPoint(x: 100, y: 120), time: 0.010)
+            for (index, y) in [121, 124, 126, 128, 127, 123, 116].enumerated() {
+                let point = CGPoint(x: 115 + 15 * index, y: y)
+                effect.recordLineMovement(point: point, time: 0.011 + Double(index) / 1_000)
+            }
+            effect.recordLineMovement(point: CGPoint(x: 220, y: 120), time: 0.019)
+            host.timeOffset = 0.019
+            XCTAssertNil(effect.renderRecordedLine(at: 0.019))
+            let marks = try XCTUnwrap(host.sublayers?.first?.sublayers)
+            XCTAssertEqual(marks.count, 2)
+            marks.last?.opacity = 0.8
+            XCTAssertGreaterThan(try pixel(in: host, at: CGPoint(x: 160, y: 128 + width / 2 - 2))[3], 175)
+            XCTAssertEqual(try pixel(in: host, at: CGPoint(x: 160, y: 116 - width / 2))[3], 0)
         }
     }
 

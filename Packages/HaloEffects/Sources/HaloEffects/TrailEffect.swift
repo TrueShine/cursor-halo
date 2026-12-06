@@ -201,15 +201,8 @@ import QuartzCore
         let dy = end.y - start.y
         let length = hypot(dx, dy)
         let center = CGPoint(x: start.x / 2 + end.x / 2, y: start.y / 2 + end.y / 2)
-        // Neighboring displays can have different sample history. Use the shared chord at their edges.
-        let interior = surface.layer.bounds.insetBy(dx: width, dy: width)
-        if let previous = mark.previous, interior.contains(start), interior.contains(end),
-           let control = curveControl(previous: previous, start: start, end: end, center: center,
-                                      direction: CGVector(dx: dx / length, dy: dy / length), length: length,
-                                      intermediate: mark.intermediate) {
-            let centerline = CGMutablePath()
-            centerline.move(to: start)
-            centerline.addQuadCurve(to: end, control: control)
+        if let centerline = shapedCenterline(mark, from: start, center: center,
+                                            direction: CGVector(dx: dx / length, dy: dy / length), length: length) {
             let path = centerline.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1)
             let bounds = path.boundingBoxOfPath
             var fromSurface = CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY)
@@ -245,8 +238,59 @@ import QuartzCore
         return Line(fromSurface: toSurface.inverted(), path: path, bounds: path.boundingBoxOfPath)
     }
 
-    private func curveControl(previous: CGPoint, start: CGPoint, end: CGPoint, center: CGPoint,
-                              direction: CGVector, length: CGFloat, intermediate: CGPoint?) -> CGPoint? {
+    private func shapedCenterline(_ mark: TrailPointBuffer.Mark, from start: CGPoint, center: CGPoint,
+                                  direction: CGVector, length: CGFloat) -> CGPath? {
+        guard mark.previous != nil || !mark.intermediate.isEmpty else { return nil }
+        // Adjacent displays can have different sample history. Use the shared chord at their edges.
+        let interior = surface.layer.bounds.insetBy(dx: width, dy: width)
+        guard interior.contains(start), interior.contains(mark.end) else { return nil }
+        let offset = mark.previous.flatMap {
+            curveOffset(previous: $0, start: start, end: mark.end, direction: direction, length: length)
+        }
+
+        var fitsCurve = true
+        var followsChord = true
+        var maxDisplacement: CGFloat = 0
+        var lastFraction: CGFloat = 0
+        for point in mark.intermediate {
+            guard interior.contains(point) else { return nil }
+            let dx = point.x - start.x
+            let dy = point.y - start.y
+            let fraction = (dx * direction.dx + dy * direction.dy) / length
+            let displacement = dx * direction.dy - dy * direction.dx
+            maxDisplacement = max(maxDisplacement, abs(displacement))
+            if fraction < lastFraction || fraction > 1 {
+                followsChord = false
+                fitsCurve = false
+            }
+            if let offset, abs(displacement - 2 * fraction * (1 - fraction) * offset) > 0.25 {
+                fitsCurve = false
+            }
+            lastFraction = fraction
+        }
+
+        // A near-end observation gives little information about the middle. Bound the whole bend
+        // by observed displacement, with a two-point limit when there are no intermediate inputs.
+        let supportedBend = mark.intermediate.isEmpty ? 2 : (maxDisplacement > 0.125 ? maxDisplacement + 0.25 : 0)
+        if let offset, fitsCurve, abs(offset) / 2 <= supportedBend {
+            let path = CGMutablePath()
+            path.move(to: start)
+            path.addQuadCurve(to: mark.end, control: CGPoint(x: center.x + direction.dy * offset,
+                                                            y: center.y - direction.dx * offset))
+            return path
+        }
+        guard !followsChord || maxDisplacement > 0.5 else { return nil }
+        // A single arc cannot follow a change in curvature or a reversal. Keep those observations
+        // in one stroked path so they share one layer, opacity and lifetime.
+        let path = CGMutablePath()
+        path.move(to: start)
+        for point in mark.intermediate { path.addLine(to: point) }
+        path.addLine(to: mark.end)
+        return path
+    }
+
+    private func curveOffset(previous: CGPoint, start: CGPoint, end: CGPoint,
+                             direction: CGVector, length: CGFloat) -> CGFloat? {
         let dx = start.x - previous.x
         let dy = start.y - previous.y
         let priorLength = hypot(dx, dy)
@@ -257,21 +301,10 @@ import QuartzCore
 
         // The circle through the three samples estimates the bend without waiting for a future sample.
         let sine = cross * (length / hypot(end.x - previous.x, end.y - previous.y))
-        var offset = length / 2 * sine / sqrt(1 - sine * sine)
-        if let intermediate {
-            let dx = intermediate.x - start.x
-            let dy = intermediate.y - start.y
-            let fraction = (dx * direction.dx + dy * direction.dy) / length
-            let displacement = dx * direction.dy - dy * direction.dx
-            // A sample between the endpoints can confirm or limit the inferred bend.
-            guard fraction > 0, fraction < 1, displacement * offset > 0 else { return nil }
-            let observedOffset = displacement / (2 * fraction * (1 - fraction))
-            if abs(observedOffset) < abs(offset) { offset = observedOffset }
-        }
+        let offset = length / 2 * sine / sqrt(1 - sine * sine)
         // Skip subpixel bends. Bound the centerline's sideways movement to a quarter of the width.
         guard abs(offset) >= 0.25, width / 2 >= 0.25 else { return nil }
-        let bend = min(width / 2, max(-width / 2, offset))
-        return CGPoint(x: center.x + direction.dy * bend, y: center.y - direction.dx * bend)
+        return min(width / 2, max(-width / 2, offset))
     }
 
     private func trimOlderLines(overlapping line: Line, excluding newest: Int, at time: TimeInterval,

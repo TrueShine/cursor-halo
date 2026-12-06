@@ -10,7 +10,8 @@ final class TrailPointBufferTests: XCTestCase {
 
         XCTAssertEqual(buffer.record(point: first, time: 0, interval: 0.125, lifetime: 1), .init(start: nil, end: first))
         XCTAssertNil(buffer.record(point: skipped, time: 0.0625, interval: 0.125, lifetime: 1))
-        XCTAssertEqual(buffer.record(point: next, time: 0.125, interval: 0.125, lifetime: 1), .init(start: first, end: next))
+        XCTAssertEqual(buffer.record(point: next, time: 0.125, interval: 0.125, lifetime: 1),
+                       .init(start: first, end: next, intermediate: [skipped]))
         XCTAssertNil(buffer.record(point: next, time: 0.25, interval: 0.125, lifetime: 1))
     }
 
