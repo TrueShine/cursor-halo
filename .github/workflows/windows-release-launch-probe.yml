@@ -1,0 +1,213 @@
+name: Isolated Windows release normal-start verification
+
+on:
+  push:
+    branches: ['windows-release-check/run-47641484821']
+    paths: ['.github/workflows/windows-release-launch-probe.yml']
+
+permissions:
+  actions: read
+
+jobs:
+  normal-start:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Verify exact tag-run provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh api repos/TrueShine/cursor-halo/actions/runs/47641484821 | ConvertFrom-Json
+          if ($run.id -ne 47641484821 -or $run.repository.id -ne 1485379093 -or
+              $run.head_repository.id -ne 1485379093 -or $run.path -ne '.github/workflows/windows.yml' -or
+              $run.event -ne 'push' -or $run.head_branch -ne 'windows-v0.1.0' -or
+              $run.head_sha -ne '3a96e2e7b8e58c1ab71869fabb1e80b7e4929f9b' -or
+              $run.status -ne 'completed' -or $run.conclusion -ne 'success' -or $run.run_attempt -ne 1) {
+            throw 'The release run changed or did not match the approved tag and attempt.'
+          }
+          $artifact = gh api repos/TrueShine/cursor-halo/actions/artifacts/15984177650 | ConvertFrom-Json
+          if ($artifact.id -ne 15984177650 -or $artifact.workflow_run.id -ne $run.id -or
+              $artifact.name -ne 'CursorHalo-Windows-0.1.0-x64-run47641484821-attempt1' -or $artifact.expired -or
+              $artifact.digest -ne 'sha256:a82a047796a5e7fea9d0230bbc66e22efa815052489bbd3ccaf5964fe978f551') {
+            throw 'The packaged artifact did not match the approved tag attempt.'
+          }
+          "Source run $($run.id) attempt $($run.run_attempt), source $($run.head_sha), artifact $($artifact.id)"
+
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: '15984177650'
+          run-id: '47641484821'
+          repository: TrueShine/cursor-halo
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/cursor-halo-release-probe-assets
+
+      - name: Verify active isolated desktop and launch the release EXE without arguments
+        shell: pwsh
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          $session = (Get-Process -Id $PID).SessionId
+          $os = Get-CimInstance -ClassName Win32_OperatingSystem
+          "Runner=$env:RUNNER_KIND; OS=$($os.Caption); Build=$($os.BuildNumber); Arch=$env:RUNNER_ARCH; Image=$env:ImageVersion; Session=$session; UserInteractive=$([Environment]::UserInteractive)"
+          if ($env:RUNNER_KIND -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'X64' -or $session -eq 0 -or ![Environment]::UserInteractive) {
+            throw 'Normal startup requires an interactive, GitHub-hosted Windows x64 VM.'
+          }
+
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          using System.Text;
+
+          public static class ReadOnlyDesktopProbe
+          {
+              [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", SetLastError = true)]
+              private static extern bool Query(IntPtr server, int session, int info, out IntPtr buffer, out int bytes);
+              [DllImport("wtsapi32.dll")]
+              private static extern void WTSFreeMemory(IntPtr buffer);
+              [DllImport("kernel32.dll")]
+              private static extern uint GetCurrentThreadId();
+              [DllImport("user32.dll")]
+              private static extern IntPtr GetProcessWindowStation();
+              [DllImport("user32.dll")]
+              private static extern IntPtr GetThreadDesktop(uint thread);
+              [DllImport("user32.dll", SetLastError = true)]
+              private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+              [DllImport("user32.dll")]
+              private static extern bool CloseDesktop(IntPtr desktop);
+              [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", CharSet = CharSet.Unicode, SetLastError = true)]
+              private static extern bool GetName(IntPtr handle, int index, StringBuilder name, int bytes, out int needed);
+
+              public static int ConnectionState(int session)
+              {
+                  const int WtsConnectState = 8;
+                  if (!Query(IntPtr.Zero, session, WtsConnectState, out var buffer, out var bytes))
+                      throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot query WTS connection state.");
+                  try
+                  {
+                      if (bytes < sizeof(int))
+                          throw new InvalidOperationException("WTS returned an incomplete connection state.");
+                      return Marshal.ReadInt32(buffer);
+                  }
+                  finally { WTSFreeMemory(buffer); }
+              }
+
+              public static string[] Names()
+              {
+                  const uint DesktopReadObjects = 1;
+                  var input = OpenInputDesktop(0, false, DesktopReadObjects);
+                  if (input == IntPtr.Zero)
+                      throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot open the input desktop for read-only inspection.");
+                  try
+                  {
+                      return new[] { Name(GetProcessWindowStation()), Name(GetThreadDesktop(GetCurrentThreadId())), Name(input) };
+                  }
+                  finally { CloseDesktop(input); }
+              }
+
+              private static string Name(IntPtr handle)
+              {
+                  const int UoiName = 2;
+                  var name = new StringBuilder(256);
+                  if (!GetName(handle, UoiName, name, name.Capacity * sizeof(char), out _))
+                      throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot query the desktop or window-station name.");
+                  return name.ToString();
+              }
+
+              [DllImport("user32.dll")]
+              public static extern IntPtr GetShellWindow();
+
+              private delegate bool EnumWindowCallback(IntPtr window, IntPtr parameter);
+
+              [DllImport("user32.dll")]
+              private static extern bool EnumWindows(EnumWindowCallback callback, IntPtr parameter);
+
+              [DllImport("user32.dll")]
+              private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+              [DllImport("user32.dll", EntryPoint = "GetWindowTextW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+              private static extern int GetTitle(IntPtr window, StringBuilder title, int maxChars);
+
+              [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+              private static extern int GetClass(IntPtr window, StringBuilder name, int maxChars);
+
+              public static string[] AppWindows(int processId)
+              {
+                  var names = new System.Collections.Generic.List<string>();
+                  EnumWindows((window, _) =>
+                  {
+                      GetWindowThreadProcessId(window, out var owner);
+                      if (owner != processId) return true;
+                      var title = new StringBuilder(256);
+                      var className = new StringBuilder(256);
+                      GetTitle(window, title, title.Capacity);
+                      GetClass(window, className, className.Capacity);
+                      names.Add(title.ToString() + "|" + className);
+                      return true;
+                  }, IntPtr.Zero);
+                  return names.ToArray();
+              }
+          }
+          '@
+
+          $state = [ReadOnlyDesktopProbe]::ConnectionState($session)
+          if ($state -ne 0) { throw "The Windows session is not active: WTS state $state." }
+          $station, $desktop, $inputDesktop = [ReadOnlyDesktopProbe]::Names()
+          "WTS state=$state; Station=$station; Thread desktop=$desktop; Input desktop=$inputDesktop"
+          if ($station -ne 'WinSta0' -or $desktop -ne 'Default' -or $desktop -ne $inputDesktop -or
+              [ReadOnlyDesktopProbe]::GetShellWindow() -eq [IntPtr]::Zero) {
+            throw 'The job has no active default desktop with a Windows shell.'
+          }
+
+          $assets = Join-Path $env:RUNNER_TEMP 'cursor-halo-release-probe-assets'
+          $stem = 'CursorHalo-0.1.0-windows-x64'
+          $zip = Join-Path $assets "$stem.zip"
+          $setup = Join-Path $assets "$stem-setup.exe"
+          $manifest = @(Get-Content -LiteralPath (Join-Path $assets "$stem.sha256"))
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($manifest.Count -ne 2 -or $manifest[0] -cne "$zipHash  $stem.zip" -or
+              $manifest[1] -cne "$setupHash  $stem-setup.exe") {
+            throw 'The release asset hashes do not match the checksum manifest.'
+          }
+          "Verified portable ZIP SHA-256=$zipHash"
+          $portable = Join-Path $env:RUNNER_TEMP 'cursor-halo-release-probe-portable'
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $portable)
+
+          $exe = Join-Path $portable 'CursorHalo.Windows.exe'
+          $process = Start-Process -FilePath $exe -WorkingDirectory $portable -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(25)
+            do {
+              if ($process.HasExited) { throw "Normal startup exited early with code $($process.ExitCode)." }
+              $appWindows = @([ReadOnlyDesktopProbe]::AppWindows($process.Id))
+              if ($appWindows -contains 'Cursor Halo|#32770') {
+                throw 'The app showed an error dialog during normal startup.'
+              }
+              $inputWindow = @($appWindows -like 'Cursor Halo input|*').Count -gt 0
+              $overlayWindow = @($appWindows -like 'Cursor Halo overlay|*').Count -gt 0
+              if ($inputWindow -and $overlayWindow) { break }
+              Start-Sleep -Milliseconds 250
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (!$inputWindow -or !$overlayWindow) {
+              throw "Expected the app input and overlay windows. App windows: $($appWindows -join ', ')"
+            }
+            Start-Sleep -Seconds 3
+            if ($process.HasExited) { throw "The normal app exited after startup with code $($process.ExitCode)." }
+            $appWindows = @([ReadOnlyDesktopProbe]::AppWindows($process.Id))
+            if ($appWindows -contains 'Cursor Halo|#32770' -or
+                @($appWindows -like 'Cursor Halo input|*').Count -lt 1 -or
+                @($appWindows -like 'Cursor Halo overlay|*').Count -lt 1) {
+              throw "The app windows did not stay healthy after startup: $($appWindows -join ', ')"
+            }
+            "Normal zero-argument startup passed. App input and overlay windows remained present in process $($process.Id)."
+          } finally {
+            if (!$process.HasExited) {
+              $process.Kill($true)
+              $process.WaitForExit(10000) | Out-Null
+            }
+            $process.Dispose()
+          }
