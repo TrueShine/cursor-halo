@@ -1,0 +1,170 @@
+# HaloSettings
+
+Cursor Halo macOS 메뉴바 앱을 위한 독립 로컬 Swift 패키지 (`macOS 14+`, Swift 6 concurrency 준수, 별도 시스템 권한 불필요).
+
+앱 본체에 의존하지 않으며 다음 4가지 모듈을 제공합니다.
+
+1. **설정 모델 (`CursorHaloSettings`, `EffectSettings`)**: 하이라이트·클릭 물결·스포트라이트·트레일 4종 효과의 켜기/끄기와 세부 설정값, 값 범위 보정(`clamped()`), `Codable` 지원
+2. **저장소 & 버전 마이그레이션 (`SettingsStore`, `SettingsMigrator`)**: `UserDefaults` 영속화, 변경 알림(클로저 & `NotificationCenter`), JSON 내보내기/가져오기, `schemaVersion` 기반 다단계 마이그레이션 파이프라인
+3. **프리셋 (`EffectPreset`, `BuiltInPresetID`)**: 기본 3종(녹화용, 발표용(Zoom), 꾸미기용) 및 사용자 프리셋 저장·덮어쓰기·적용·삭제·기본 프리셋 초기화
+4. **전역 단축키 (`HotkeyManager`, `CarbonHotkeyBackend`)**: 손쉬운 사용(Accessibility) 권한 없이 동작하는 Carbon `RegisterEventHotKey` 기반 등록/해제 래퍼 및 내부/시스템 충돌 감지
+5. **HEX ↔ 색 변환 (`HexColor`, `RGBAColor`, `NSColor`/`CGColor` 확장)**: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` 파싱 및 sRGB `NSColor`/`CGColor`/`SwiftUI.Color` 양방향 변환
+
+---
+
+## 앱에 연결하기 (`Package.swift`)
+
+```swift
+dependencies: [
+    .package(path: "Packages/HaloSettings")
+],
+targets: [
+    .executableTarget(
+        name: "CursorHaloApp",
+        dependencies: [
+            .product(name: "HaloSettings", package: "HaloSettings")
+        ]
+    )
+]
+```
+
+---
+
+## 공개 API 요약
+
+### 1. 설정 모델 & 저장소
+
+| 타입 | 설명 |
+| --- | --- |
+| `CursorHaloSettings` | 최상위 앱 설정 (`isMasterEnabled`, `launchAtLogin`, `displayTarget`, `effects`, `activePresetID`, `presets`, `hotkeys`) |
+| `EffectSettings` | 4종 효과 묶음 (`highlight`, `clickRipple`, `spotlight`, `trail`) |
+| `HighlightSettings` | 하이라이트 (모양 `.filledCircle`/`.ring`, 지름 `20...200`, 링 두께, 색 `#FFD400`, 투명도 `0.35`, 정지 페이드 `IdleFade`) |
+| `ClickRippleSettings` | 클릭 물결 (좌/우 색 `#0A84FF`/`#FF9F0A`, 무지개 `isRainbow`, 최대 지름 `120`, 지속 `0.5s`, 두께 `4pt`, 투명도 `0.80`) |
+| `SpotlightSettings` | 스포트라이트 (반경 `60...600`, 어둡기 `0...0.95`, 가장자리 부드러움 `40pt`, 어둠 색 `#000000`, 페이드 `0.2s`) |
+| `TrailSettings` | 트레일 (스타일 `.line`/`.sparkleParticles`, 색 `#FF2D92`, 무지개, 굵기 `8pt`, 입자 크기 `6pt`, 수명 `0.2...2.0s`, 발생량 `60/s`, 투명도 `0.80`) |
+| `SettingsStore` | `UserDefaults` 저장/불러오기, `update(_:)`, `addObserver(_:)`, `Notification.Name.cursorHaloSettingsDidChange`, `exportJSONData` / `importJSONData` |
+| `SettingsMigrator` / `SettingsMigrationStep` | `VersionedSettingsEnvelope(schemaVersion:settings:)` 인코딩/디코딩 및 `v0 -> v1` 기본 마이그레이션 + `ClosureMigrationStep` 확장 |
+
+### 2. 프리셋
+
+| 타입 / 메서드 | 설명 |
+| --- | --- |
+| `BuiltInPresetID` | `.recording` (녹화용), `.presentation` (발표용 (Zoom)), `.decorative` (꾸미기용) |
+| `EffectPreset` | `id`, `name`, `isBuiltIn`, `effects`, `associatedBundleIDs` (향후 앱별 자동 전환 대비) |
+| `store.applyPreset(_:)` / `applyPreset(id:)` | 프리셋을 현재 `settings.effects`에 적용하고 영속화 |
+| `store.saveUserPreset(name:effects:...)` | 현재 효과(또는 지정 효과)를 사용자 프리셋으로 저장 |
+| `store.overwritePreset(id:name:effects:...)` | 기존 프리셋 덮어쓰기·이름 변경 |
+| `store.deleteUserPreset(id:)` | 사용자 프리셋 삭제 (기본 프리셋은 `PresetError.cannotDeleteBuiltInPreset` 반환) |
+| `store.resetBuiltInPreset(_:)` | 수정된 기본 프리셋을 `docs/PLAN.md` 초기값으로 복원 |
+
+### 3. 전역 단축키 (Carbon `RegisterEventHotKey`)
+
+| 액션 (`HotkeyAction`) | 기본 단축키 |
+| --- | --- |
+| `.toggleMaster` | `⌃⌥A` |
+| `.toggleHighlight` | `⌃⌥H` |
+| `.toggleSpotlight` | `⌃⌥S` |
+| `.toggleTrail` | `⌃⌥T` |
+| `.presetRecording` | `⌃⌥1` |
+| `.presetPresentation` | `⌃⌥2` |
+| `.presetDecorative` | `⌃⌥3` |
+
+- `HotkeyManager`: `register(_:for:)`, `unregister(_:)`, `unregisterAll()`, `registerDefaults()`, `apply(bindings:)`, `onTrigger`
+- `HotkeyError`: `.modifierRequired`, `.duplicateShortcut`, `.systemConflict`, `.registrationFailed`, `.eventHandlerInstallFailed`
+- `HotkeyBackend`: 기본 구현은 `CarbonHotkeyBackend` (`kEventHotKeyExclusive`로 타 앱/시스템 충돌 시 `eventHotKeyExistsErr`를 `.systemConflict`로 변환)
+
+### 4. HEX ↔ 색 변환
+
+- `HexColor`: `init(hex:)`, `init(rgba:includeAlpha:)`, `init(nsColor:)`, `init(cgColor:)`, `.hexString`, `.rgba`, `.nsColor`, `.cgColor`, `.swiftUIColor`
+- `RGBAColor`: sRGB 컴포넌트(`0...1`) 구조체 및 `hexString(includeAlpha:)`
+- `NSColor(hex:)` / `nsColor.hexString(includeAlpha:)`, `CGColor.fromHex(_:)` / `cgColor.hexString(includeAlpha:)`
+
+---
+
+## 짧은 사용 예
+
+### 설정 로드, 변경 구독, 프리셋 전환
+
+```swift
+import HaloSettings
+
+let store = SettingsStore()
+
+let token = store.addObserver { updated in
+    print("하이라이트 활성:", updated.effects.highlight.isEnabled)
+    print("하이라이트 색:", updated.effects.highlight.color.hexString)
+}
+
+// 프리셋 적용 (발표용 Zoom)
+try store.applyPreset(.presentation)
+
+// 세부 값 수정 (자동 클램핑 + UserDefaults 저장 + 알림)
+try store.update { settings in
+    settings.effects.highlight.diameter = 72
+    settings.effects.highlight.color = try! HexColor(hex: "#0A84FF")
+}
+
+// 현재 설정을 사용자 프리셋으로 저장 후 삭제
+let custom = try store.saveUserPreset(name: "라이브 코딩")
+try store.deleteUserPreset(id: custom.id)
+
+token.cancel()
+```
+
+### 전역 단축키 연결 및 충돌 처리
+
+```swift
+import HaloSettings
+
+let store = SettingsStore()
+let hotkeys = HotkeyManager()
+
+hotkeys.onTrigger = { action in
+    switch action {
+    case .toggleMaster:
+        try? store.update { $0.isMasterEnabled.toggle() }
+    case .toggleHighlight:
+        try? store.update { $0.effects.highlight.isEnabled.toggle() }
+    case .toggleSpotlight:
+        try? store.update { $0.effects.spotlight.isEnabled.toggle() }
+    case .toggleTrail:
+        try? store.update { $0.effects.trail.isEnabled.toggle() }
+    case .presetRecording:
+        _ = try? store.applyPreset(.recording)
+    case .presetPresentation:
+        _ = try? store.applyPreset(.presentation)
+    case .presetDecorative:
+        _ = try? store.applyPreset(.decorative)
+    }
+}
+
+// 저장된 단축키 일괄 등록 — 충돌이 발생한 액션만 오류 맵으로 반환
+let conflicts = hotkeys.apply(bindings: store.settings.hotkeys)
+for (action, error) in conflicts {
+    print("단축키 충돌 [\(action.displayName)]: \(error.localizedDescription)")
+}
+```
+
+### HEX ↔ NSColor / CGColor 변환
+
+```swift
+import AppKit
+import HaloSettings
+
+let color = try HexColor(hex: "#FFD400")
+let nsColor: NSColor = color.nsColor
+let cgColor: CGColor = color.cgColor
+
+let backToHex = try nsColor.hexString()                // "#FFD400"
+let withAlpha = try NSColor(hex: "#0A84FF80").hexString(includeAlpha: true) // "#0A84FF80"
+```
+
+---
+
+## 빌드 및 테스트
+
+```bash
+cd Packages/HaloSettings
+swift build
+swift test
+```
