@@ -117,24 +117,35 @@ After confirming all three attached assets, set `RELEASE_COMMIT` in the shell wh
   release_commit=${RELEASE_COMMIT:?Set RELEASE_COMMIT to the full approved commit SHA}
 
   mac_latest_before=$(gh api "repos/$repo/releases/latest" --jq '.tag_name, .html_url')
-  if [ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" != true ]; then
+  if ! is_draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft); then
+    printf 'Could not verify the Windows draft for %s\n' "$tag" >&2
+    exit 1
+  fi
+  if [ "$is_draft" != true ]; then
     printf 'Expected an existing Windows draft for %s\n' "$tag" >&2
     exit 1
   fi
 
-  remote_commit=$(git ls-remote --exit-code "https://github.com/$repo.git" \
+  if ! remote_commit=$(git ls-remote --exit-code "https://github.com/$repo.git" \
     "refs/tags/$tag" "refs/tags/$tag^{}" |
     awk -v ref="refs/tags/$tag" '
       $2 == ref { object = $1 }
       $2 == ref "^{}" { peeled = $1 }
-      END { print (peeled ? peeled : object) }')
+      END { print (peeled ? peeled : object) }'); then
+    printf 'Could not verify the remote tag %s\n' "$tag" >&2
+    exit 1
+  fi
   if [ "$remote_commit" != "$release_commit" ]; then
     printf 'Remote tag %s no longer matches the approved commit\n' "$tag" >&2
     exit 1
   fi
 
   gh release edit "$tag" --repo "$repo" --draft=false --latest=false
-  test "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" = false
+  if ! is_draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft); then
+    printf 'Could not confirm publication for %s\n' "$tag" >&2
+    exit 1
+  fi
+  test "$is_draft" = false
   mac_latest_after=$(gh api "repos/$repo/releases/latest" --jq '.tag_name, .html_url')
   if [ "$mac_latest_after" != "$mac_latest_before" ]; then
     printf 'macOS latest changed after publication\n' >&2
