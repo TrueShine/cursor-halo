@@ -75,8 +75,12 @@ final class DisplayTargetTests: XCTestCase {
         XCTAssertEqual(DisplayTargetMode.selected([7, 1, 99]).screenIndexes(connected: ids), [0, 2])
     }
 
-    func testSelectedButDisconnectedFallsBackToAll() {
-        XCTAssertEqual(DisplayTargetMode.selected([99]).screenIndexes(connected: [1, 4]), [0, 1])
+    // 재검증 1: 선택이 비었거나 선택한 모니터가 모두 분리되면 다른 화면으로 되살리지 않는다(오버레이 없음 + 메뉴 안내).
+    func testEmptyOrDisconnectedSelectionShowsNoScreen() {
+        XCTAssertEqual(DisplayTargetMode.selected([]).screenIndexes(connected: [1, 4]), [])
+        XCTAssertEqual(DisplayTargetMode.selected([99]).screenIndexes(connected: [1, 4]), [])
+        XCTAssertEqual(DisplayTargetMode.selected([4]).screenIndexes(connected: []), [])
+        XCTAssertEqual(DisplayTargetMode.all.screenIndexes(connected: [1, 4]), [0, 1])
     }
 }
 
@@ -136,6 +140,27 @@ final class HotkeySyncTests: XCTestCase {
         manager.sync(.default)
         manager.sync(store.requestedHotkeys)
         XCTAssertEqual(manager.registeredBindings, HotkeyBindings(), "보호 상태로 바뀌면 점유한 단축키를 놓는다")
+    }
+
+    // 재검증 2: 보호 중에는 어떤 경로(설정 창의 refreshHotkeys 와 같은 apply)로도 실제 등록이 일어나지 않는다.
+    func testGatedBackendNeverRegistersWhileSuspended() {
+        let suite = "HaloCoreTests.gate.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        defer { d.removePersistentDomain(forName: suite) }
+        d.set(Data(#"{"schemaVersion":999,"settings":{}}"#.utf8), forKey: SettingsStore.defaultStorageKey)
+        let store = SettingsStore(userDefaults: d, notificationCenter: NotificationCenter())
+        let inner = FakeBackend()
+        let manager = HotkeyManager(backend: GatedHotkeyBackend(inner) { !store.isSuspended })
+
+        let errors = manager.apply(bindings: store.settings.hotkeys)   // 설정 창이 여는 순간 하는 호출과 같다
+        XCTAssertEqual(inner.registerCalls, 0, "실제 백엔드에 등록 시도가 한 번도 가지 않아야 한다")
+        XCTAssertEqual(manager.registeredBindings, HotkeyBindings())
+        XCTAssertEqual(Set(errors.keys), Set(HotkeyAction.allCases))
+
+        try! store.resetToDefaults()                                    // 보호 해제 → 다음 동기화에서 등록
+        XCTAssertTrue(manager.sync(store.requestedHotkeys).isEmpty)
+        XCTAssertEqual(inner.registerCalls, HotkeyAction.allCases.count)
+        XCTAssertEqual(manager.registeredBindings, .default)
     }
 
     func testNormalStoreRequestsSavedHotkeys() {

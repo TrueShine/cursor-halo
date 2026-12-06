@@ -1,5 +1,6 @@
 import HaloEffects
 import HaloSettings
+import Foundation
 
 // 두 패키지가 같은 이름의 설정 타입을 따로 갖고 있어 모듈 이름으로 구분한다.
 // HaloSettings(저장·UI 쪽 모델) → HaloEffects(렌더러 입력) 한 방향 변환만 둔다.
@@ -78,11 +79,11 @@ public extension SettingsStore {
 
 public extension DisplayTargetMode {
     /// 연결된 화면 ID(`CGDirectDisplayID`) 가운데 효과를 그릴 화면의 index.
-    /// 선택한 모니터가 하나도 연결돼 있지 않으면 효과가 말없이 사라지지 않게 전체 화면으로 되돌린다.
+    /// 선택 모드는 선택∩연결만 그린다. 비었으면(전부 해제·선택 모니터 분리) 빈 배열 — 오버레이를 띄우지 않고
+    /// 메뉴에 안내한다. 선택에서 뺀 화면(예: 공유하지 않는 개인 화면)에 효과를 몰래 되살리지 않기 위해서다.
     func screenIndexes(connected ids: [UInt32]) -> [Int] {
         guard case let .selected(chosen) = self else { return Array(ids.indices) }
-        let picked = ids.indices.filter { chosen.contains(ids[$0]) }
-        return picked.isEmpty ? Array(ids.indices) : picked
+        return ids.indices.filter { chosen.contains(ids[$0]) }
     }
 }
 
@@ -92,6 +93,34 @@ public extension SettingsStore {
     var isSuspended: Bool { isWriteBlockedForFutureVersion }
     var shouldShowEffects: Bool { !isSuspended && settings.showsEffects }
     var requestedHotkeys: HotkeyBindings { isSuspended ? HotkeyBindings() : settings.hotkeys }
+}
+
+/// 허용될 때만 실제 백엔드에 단축키를 등록한다. 앱은 미래 버전 보호 중 허용하지 않아,
+/// 앱·설정 창 어느 경로에서 등록을 시도해도 순간 점유조차 일어나지 않는다.
+@MainActor
+public final class GatedHotkeyBackend: HotkeyBackend {
+    /// 보류 중 등록 시도에 돌려주는 상태 (Carbon paramErr).
+    public static let suspendedStatus: OSStatus = -50
+    private let inner: any HotkeyBackend
+    private let isAllowed: @MainActor () -> Bool
+
+    public init(_ inner: any HotkeyBackend, isAllowed: @escaping @MainActor () -> Bool) {
+        self.inner = inner
+        self.isAllowed = isAllowed
+    }
+
+    public func installEventHandler(_ onHotKeyPressed: @escaping @MainActor @Sendable (UInt32) -> Void) throws {
+        try inner.installEventHandler(onHotKeyPressed)
+    }
+
+    public func removeEventHandler() { inner.removeEventHandler() }
+
+    public func register(identifier: UInt32, keyCode: UInt32, carbonModifiers: UInt32) throws -> HotkeyRegistrationHandle {
+        guard isAllowed() else { throw HotkeyBackendError.osError(status: Self.suspendedStatus) }
+        return try inner.register(identifier: identifier, keyCode: keyCode, carbonModifiers: carbonModifiers)
+    }
+
+    public func unregister(_ handle: HotkeyRegistrationHandle) { inner.unregister(handle) }
 }
 
 public extension HotkeyManager {

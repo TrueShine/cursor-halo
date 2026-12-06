@@ -30,7 +30,7 @@ final class OverlayWindow: NSWindow {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let store = SettingsStore()
-    let hotkeys = HotkeyManager()
+    lazy var hotkeys = HotkeyManager(backend: GatedHotkeyBackend(CarbonHotkeyBackend()) { [store] in !store.isSuspended })
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     var observation: SettingsObservationToken?
     var windows: [OverlayWindow] = []
@@ -60,7 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.effects != nil { self?.rebuildWindows() } }
+            // 모니터 연결·해제: 선택한 모니터가 돌아오거나 사라질 수 있으니 처음부터 다시 맞춘다.
+            MainActor.assumeIsolated { self?.stop(); self?.apply() }
         }
         apply()
     }
@@ -68,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 스토어의 현재 설정을 화면·단축키에 맞춘다. 몇 번 불려도 결과가 같다.
     func apply() {
         hotkeyErrors = hotkeys.sync(store.requestedHotkeys)
-        guard store.shouldShowEffects else { return stop() }
+        guard store.shouldShowEffects, !targetScreens().isEmpty else { return stop() }
         let settings = store.settings
         if monitors.isEmpty {
             start()
@@ -121,11 +122,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func rebuildWindows() {
         tearDownWindows()
-        let target = store.settings.displayTarget
-        let screens = NSScreen.screens
-        let ids = screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0 }
-        windows = target.screenIndexes(connected: ids).map { OverlayWindow(screen: screens[$0]) }
-        shownTarget = target
+        windows = targetScreens().map { OverlayWindow(screen: $0) }
+        shownTarget = store.settings.displayTarget
         effects = OverlayEffects(frames: windows.map(\.frame), layers: windows.map { $0.contentView!.layer! },
                                  settings: store.settings.effects)
         windows.forEach { $0.orderFrontRegardless() }
@@ -185,6 +183,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if blocked {
             for line in ["⚠︎ 더 최신 버전에서 저장된 설정이 있어", "   변경 내용이 저장되지 않습니다. 앱을 업데이트하세요."] {
+                menu.addItem(withTitle: line, action: nil, keyEquivalent: "").isEnabled = false
+            }
+            menu.addItem(.separator())
+        } else if s.isMasterEnabled, targetScreens().isEmpty {
+            for line in ["⚠︎ 선택한 대상 모니터가 연결돼 있지 않아", "   효과를 표시하지 않습니다. 설정 > 일반에서 바꾸세요."] {
                 menu.addItem(withTitle: line, action: nil, keyEquivalent: "").isEnabled = false
             }
             menu.addItem(.separator())
@@ -249,9 +252,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func showSettings() {
+        // 미래 버전 보호 중이면 창이 단축키 등록을 시도해도 GatedHotkeyBackend 가 거절한다.
         settingsWindow.show()
-        // 창이 열리며 저장된 단축키를 그대로 등록하므로, 미래 버전 보호 중이면 앱 기준으로 다시 놓는다.
-        hotkeyErrors = hotkeys.sync(store.requestedHotkeys)
+    }
+
+    /// 저장된 대상 모니터 가운데 지금 연결된 화면.
+    func targetScreens() -> [NSScreen] {
+        let screens = NSScreen.screens
+        let ids = screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0 }
+        return store.settings.displayTarget.screenIndexes(connected: ids).map { screens[$0] }
     }
 
     // 메뉴가 열려 있는 동안은 메뉴가 이벤트를 직접 추적하므로, 닫힐 때 커서 위치를 다시 맞춘다.
