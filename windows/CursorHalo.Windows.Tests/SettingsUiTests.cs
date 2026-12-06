@@ -19,6 +19,7 @@ internal static class SettingsUiTests
         DraftRequiresApply();
         ApplyPreservesUneditedChanges();
         ExplicitPresetLoadAppliesAsUnit();
+        ImportReplacesPresetLoad();
         StartupRecoveryCanSaveDefaults();
         MonitorListFollowsTopology();
         MinimumSizeLayout();
@@ -173,6 +174,74 @@ internal static class SettingsUiTests
                 "Opening the list must show current monitors and keep a detached selection without editing the draft.");
         }
         finally { window.Close(); }
+    }
+
+    // Opened on Recording, the tray switches to Decorative, then a Recording JSON with diameter 86 is imported.
+    // The result must not depend on whether a preset was loaded before the import.
+    private static void ImportReplacesPresetLoad()
+    {
+        DirectoryInfo temporary = Directory.CreateTempSubdirectory("cursor-halo-import-");
+        try
+        {
+            string file = Path.Combine(temporary.FullName, "import.json");
+            string broken = Path.Combine(temporary.FullName, "broken.json");
+            var recording = new AppSettings();
+            SettingsStore.Write(file, recording with
+            {
+                Effects = recording.Effects with { Highlight = recording.Effects.Highlight with { Diameter = 86 } }
+            });
+            File.WriteAllText(broken, "{");
+
+            (AppSettings Result, int Saves) Run(Action<SettingsWindow> edit)
+            {
+                var opened = recording;
+                var latest = recording;
+                int saves = 0;
+                var window = new SettingsWindow(opened, [], (draft, presetLoaded) =>
+                {
+                    saves++;
+                    latest = SettingsEdits.Merge(opened, draft, latest, presetLoaded);
+                    opened = latest;
+                    return null;
+                }, null) { ReadAppliedSettings = () => latest };
+                try
+                {
+                    latest = latest.WithPreset(Preset.Decorative);
+                    edit(window);
+                    window.ApplyDraft();
+                    window.ApplyDraft();
+                    Check(!Find<Button>(window, "ApplySettings").IsEnabled, "Apply must leave the window clean.");
+                }
+                finally { window.Close(); }
+                return (latest, saves);
+            }
+
+            var direct = Run(window => window.ImportFile(file));
+            var afterLoad = Run(window =>
+            {
+                LoadPreset(window, Preset.Recording);
+                window.ImportFile(file);
+            });
+            Check(afterLoad.Saves == 1 && direct.Saves == 1 && afterLoad.Result.Effects == direct.Result.Effects &&
+                afterLoad.Result.ActivePresetId == direct.Result.ActivePresetId &&
+                direct.Result.ActivePresetId == Preset.Decorative.Id &&
+                direct.Result.Effects == Preset.Decorative.Effects with
+                {
+                    Highlight = Preset.Decorative.Effects.Highlight with { Diameter = 86 }
+                }, "A successful import must merge its edits the same way whether or not a preset was loaded first.");
+
+            var failed = Run(window =>
+            {
+                LoadPreset(window, Preset.Recording);
+                window.ImportFile(broken);
+                Check(Find<TextBlock>(window, "ApplyStatus").Text.Length > 0 &&
+                    Find<Button>(window, "ApplySettings").IsEnabled, "A failed import must report and keep the loaded preset.");
+            });
+            Check(failed.Saves == 1 && failed.Result.ActivePresetId == Preset.Recording.Id &&
+                failed.Result.Effects == Preset.Recording.Effects,
+                "A failed import must keep the earlier preset load, which still saves the whole preset once.");
+        }
+        finally { temporary.Delete(recursive: true); }
     }
 
     private static void LoadPreset(SettingsWindow window, Preset preset)

@@ -346,11 +346,18 @@ internal sealed partial class SettingsWindow : Window
     private void ImportSettings()
     {
         var dialog = new OpenFileDialog { Filter = "JSON settings (*.json)|*.json" };
-        if (dialog.ShowDialog(this) != true)
-            return;
+        if (dialog.ShowDialog(this) == true)
+            ImportFile(dialog.FileName);
+    }
+
+    internal void ImportFile(string path)
+    {
         try
         {
-            draft = SettingsStore.Read(dialog.FileName);
+            draft = SettingsStore.Read(path);
+            // An imported file replaces the draft, including any earlier preset load: it merges field by field
+            // like other edits, so its result does not depend on what was loaded before. Failures keep the draft.
+            presetLoaded = false;
             RefreshInputs();
             UpdateDraft();
         }
