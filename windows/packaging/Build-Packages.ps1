@@ -120,7 +120,7 @@ $checksums = foreach ($file in @($zip, $setup)) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([System.IO.Path]::GetFileName($file))"
 }
-$checksums | Set-Content -LiteralPath $manifest -Encoding ascii
+[System.IO.File]::WriteAllText($manifest, ($checksums -join "`n") + "`n", [System.Text.Encoding]::ASCII)
 
 $signatureSummary = foreach ($file in @($exe, $setup)) {
     "$([System.IO.Path]::GetFileName($file)): $((Get-AuthenticodeSignature -FilePath $file).Status)"
