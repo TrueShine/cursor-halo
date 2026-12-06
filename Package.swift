@@ -4,9 +4,24 @@ import PackageDescription
 let package = Package(
     name: "CursorHalo",
     platforms: [.macOS(.v14)],
+    dependencies: [
+        .package(path: "Packages/HaloEffects"),
+        .package(path: "Packages/HaloSettings"),
+    ],
     targets: [
-        .target(name: "HaloCore", path: "Sources/HaloCore"),
-        .executableTarget(name: "CursorHalo", dependencies: ["HaloCore"], path: "Sources/CursorHalo"),
-        .testTarget(name: "HaloCoreTests", dependencies: ["HaloCore"], path: "Tests/HaloCoreTests"),
+        .target(name: "HaloCore", dependencies: [
+            .product(name: "HaloEffects", package: "HaloEffects"),
+            .product(name: "HaloSettings", package: "HaloSettings"),
+        ], path: "Sources/HaloCore"),
+        .executableTarget(name: "CursorHalo", dependencies: [
+            "HaloCore",
+            .product(name: "HaloEffects", package: "HaloEffects"),
+            .product(name: "HaloSettings", package: "HaloSettings"),
+        ], path: "Sources/CursorHalo"),
+        .testTarget(name: "HaloCoreTests", dependencies: [
+            "HaloCore",
+            .product(name: "HaloEffects", package: "HaloEffects"),
+            .product(name: "HaloSettings", package: "HaloSettings"),
+        ], path: "Tests/HaloCoreTests"),
     ]
 )
