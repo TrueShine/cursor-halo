@@ -78,8 +78,8 @@ public struct CursorHaloSettings: Codable, Equatable, Hashable, Sendable {
         } else {
             self.activePresetID = defaults.activePresetID
         }
-        if container.contains(.presets),
-           let rawPresets = try? container.decode([LossyDecodable<EffectPreset>].self, forKey: .presets) {
+        if container.contains(.presets) {
+            let rawPresets = try container.decode([LossyDecodable<EffectPreset>].self, forKey: .presets)
             self.presets = rawPresets.compactMap(\.value)
         } else {
             self.presets = defaults.presets

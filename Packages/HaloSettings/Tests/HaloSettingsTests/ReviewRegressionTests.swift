@@ -348,4 +348,65 @@ struct ReviewRegressionTests {
         try store.applyPreset(.recording)
         #expect(store.isActivePresetModified == false)
     }
+
+    // Follow-up #1: Non-array `presets` fails decoding, sets lastLoadError, and creates a backup
+    @Test("Follow-up #1: Non-array presets value records lastLoadError and backs up original data")
+    func followUp1NonArrayPresetsCreatesBackupAndSetsLastLoadError() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let badPresetsPayload = Data(
+            #"{"schemaVersion": 1, "settings": {"presets": {"broken": true}, "effects": {"highlight": {"diameter": 155}}}}"#.utf8
+        )
+        defaults.set(badPresetsPayload, forKey: SettingsStore.defaultStorageKey)
+
+        let store = SettingsStore(userDefaults: defaults, notificationCenter: NotificationCenter())
+        #expect(store.lastLoadError != nil)
+        let backupKey = try #require(store.lastBackupKey)
+        #expect(defaults.data(forKey: backupKey) == badPresetsPayload)
+        #expect(store.settings == .default)
+
+        // Explicit reload also surfaces the DecodingError rather than silently replacing presets.
+        #expect(throws: DecodingError.self) {
+            _ = try store.reload()
+        }
+    }
+
+    // Follow-up #2: Repeated init/reload on identical unparseable/future-version data creates only one backup key
+    @Test("Follow-up #2: Identical failed payload reuses a single backup key across launches and reloads")
+    func followUp2BackupDeduplicatedForIdenticalPayload() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let futurePayload = Data(#"{"schemaVersion": 9, "settings": {"futureKey": "v9"}}"#.utf8)
+        defaults.set(futurePayload, forKey: SettingsStore.defaultStorageKey)
+
+        let prefix = "\(SettingsStore.defaultStorageKey).backup."
+        let backupKeys: () -> [String] = {
+            defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }.sorted()
+        }
+
+        // Launch multiple times and call reload repeatedly against the exact same future-version bytes.
+        let store1 = SettingsStore(userDefaults: defaults, notificationCenter: NotificationCenter())
+        let firstKey = try #require(store1.lastBackupKey)
+        let store2 = SettingsStore(userDefaults: defaults, notificationCenter: NotificationCenter())
+        let store3 = SettingsStore(userDefaults: defaults, notificationCenter: NotificationCenter())
+        _ = try? store3.reload()
+        _ = try? store3.reload()
+
+        #expect(store2.lastBackupKey == firstKey)
+        #expect(store3.lastBackupKey == firstKey)
+        #expect(backupKeys() == [firstKey])
+        #expect(defaults.data(forKey: firstKey) == futurePayload)
+
+        // If a DIFFERENT failed payload appears later, a second backup key is created without clobbering the first.
+        let differentPayload = Data(#"{"schemaVersion": 10, "settings": {"futureKey": "v10"}}"#.utf8)
+        defaults.set(differentPayload, forKey: SettingsStore.defaultStorageKey)
+        let store4 = SettingsStore(userDefaults: defaults, notificationCenter: NotificationCenter())
+        let secondKey = try #require(store4.lastBackupKey)
+        #expect(secondKey != firstKey)
+        #expect(backupKeys().count == 2)
+        #expect(defaults.data(forKey: firstKey) == futurePayload)
+        #expect(defaults.data(forKey: secondKey) == differentPayload)
+    }
 }

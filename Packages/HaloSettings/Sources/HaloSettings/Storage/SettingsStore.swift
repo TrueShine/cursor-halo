@@ -609,11 +609,23 @@ public final class SettingsStore: @unchecked Sendable {
         in userDefaults: UserDefaults,
         storageKey: String
     ) -> String {
+        let prefix = "\(storageKey).backup."
+        let existingMatches = userDefaults.dictionaryRepresentation().compactMap { key, value -> String? in
+            guard key.hasPrefix(prefix), let existingData = value as? Data, existingData == data else {
+                return nil
+            }
+            return key
+        }.sorted()
+
+        if let reusableKey = existingMatches.first {
+            return reusableKey
+        }
+
         let timestampMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
-        var candidate = "\(storageKey).backup.\(timestampMs)"
+        var candidate = "\(prefix)\(timestampMs)"
         var suffix = 1
         while userDefaults.object(forKey: candidate) != nil {
-            candidate = "\(storageKey).backup.\(timestampMs).\(suffix)"
+            candidate = "\(prefix)\(timestampMs).\(suffix)"
             suffix += 1
         }
         userDefaults.set(data, forKey: candidate)
