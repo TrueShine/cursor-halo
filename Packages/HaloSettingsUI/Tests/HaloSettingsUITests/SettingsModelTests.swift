@@ -68,6 +68,47 @@ struct SettingsModelTests {
         #expect(fixture.defaults.writes.withLock { $0 } == 0)
     }
 
+    @Test func applyProtectsFutureSettingsWrittenAfterTheWindowOpened() throws {
+        let fixture = try Fixture()
+        let window = fixture.window(on: .highlight)
+        defer { window.close() }
+        let slider = try #require(window.contentView?.effectSliders.first { $0.accessibilityLabel() == "지름" })
+        slider.doubleValue = 155
+        _ = slider.sendAction(slider.action, to: slider.target)
+
+        let original = fixture.store.effectEditingSnapshot
+        let future = Data(#"{"schemaVersion":\#(SettingsSchema.currentVersion + 1),"settings":{"newField":"keep"}}"#.utf8)
+        fixture.defaults.set(future, forKey: SettingsStore.defaultStorageKey)
+        fixture.defaults.writes.withLock { $0 = 0 }
+        let deliveries = OSAllocatedUnfairLock(initialState: 0)
+        let observation = fixture.store.addObserver { _ in deliveries.withLock { $0 += 1 } }
+        let notifications = OSAllocatedUnfairLock(initialState: 0)
+        let token = fixture.center.addObserver(forName: .cursorHaloSettingsDidChange, object: nil, queue: nil) { _ in
+            notifications.withLock { $0 += 1 }
+        }
+        defer {
+            observation.cancel()
+            fixture.center.removeObserver(token)
+        }
+
+        fixture.model.applySliderEdits()
+        fixture.model.applySliderEdits()
+
+        #expect(fixture.defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+        let backupKey = try #require(fixture.store.lastBackupKey)
+        #expect(fixture.defaults.data(forKey: backupKey) == future)
+        #expect(fixture.store.isWriteBlockedForFutureVersion)
+        #expect(fixture.model.isWriteProtected)
+        #expect(fixture.model.operationError?.contains("더 최신 버전") == true)
+        #expect(fixture.store.settings == original.settings)
+        #expect(fixture.store.effectEditingSnapshot.replacementRevision == original.replacementRevision)
+        #expect(fixture.model.previewEffects.highlight.diameter == 155)
+        #expect(fixture.model.hasSliderEdits)
+        #expect(fixture.defaults.writes.withLock { $0 } == 0)
+        #expect(deliveries.withLock { $0 } == 0)
+        #expect(notifications.withLock { $0 } == 0)
+    }
+
     @Test func applyKeepsDraftAcrossTabsAndMergesOntoLatestIndependentSettings() throws {
         let fixture = try Fixture()
         let model = fixture.model
@@ -493,6 +534,7 @@ struct SettingsModelTests {
 private final class Fixture {
     private let suite = "HaloSettingsUITests.\(UUID())"
     let defaults: CountingDefaults
+    let center = NotificationCenter()
     let store: SettingsStore
     let backend: TestHotkeyBackend
     let hotkeys: HotkeyManager
@@ -502,7 +544,7 @@ private final class Fixture {
     init(storedSettings: Data? = nil) throws {
         defaults = try #require(CountingDefaults(suiteName: suite))
         if let storedSettings { defaults.set(storedSettings, forKey: SettingsStore.defaultStorageKey) }
-        store = SettingsStore(userDefaults: defaults)
+        store = SettingsStore(userDefaults: defaults, notificationCenter: center)
         backend = TestHotkeyBackend()
         hotkeys = HotkeyManager(backend: backend)
         controller = SettingsWindowController(store: store, hotkeys: hotkeys)

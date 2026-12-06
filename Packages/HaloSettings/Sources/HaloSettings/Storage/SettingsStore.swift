@@ -57,6 +57,10 @@ public final class SettingsStore: @unchecked Sendable {
     private struct FutureVersionGuard: Equatable {
         let found: Int
         let supported: Int
+
+        var writeError: SettingsStoreError {
+            .futureVersionProtected(found: found, supported: supported)
+        }
     }
 
     private struct StoredFutureVersion: Error {
@@ -213,6 +217,7 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     /// Commits an edit once, unless a preset or settings replacement has superseded its draft.
+    /// Checks the stored schema before changing the in-memory settings or writing the edit.
     public func applyEffectEdits(
         replacementRevision: UInt64,
         _ transform: (inout EffectSettings) -> Void
@@ -263,30 +268,50 @@ public final class SettingsStore: @unchecked Sendable {
             if replacementRevision != nil, updated == baseSettings { return baseSettings }
             let encoded = deferSave ? nil : try migrator.encode(updated, prettyPrinted: false)
 
-            let commit = try state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void])? in
-                try Self.checkFutureVersionGuard(current.futureVersionGuard)
-                guard current.generation == baseGeneration else {
-                    return nil
-                }
-                if deferSave, updated.effects == current.settings.effects {
-                    return (current.generation, [])
-                }
-                current.settings = updated
-                current.generation += 1
-                if deferSave {
-                    let generation = current.generation
-                    let work = DispatchWorkItem { [weak self] in
-                        try? self?.flushPendingChanges(expectedGeneration: generation)
+            func commitAndPersist() throws -> (UInt64, [@Sendable (CursorHaloSettings) -> Void])? {
+                let commit = try state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void])? in
+                    try Self.checkFutureVersionGuard(current.futureVersionGuard)
+                    guard current.generation == baseGeneration else { return nil }
+                    if deferSave, updated.effects == current.settings.effects {
+                        return (current.generation, [])
                     }
-                    current.pendingSave?.work.cancel()
-                    current.pendingSave = State.PendingSave(generation: generation, work: work)
-                    saveQueue.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
+                    current.settings = updated
+                    current.generation += 1
+                    if deferSave {
+                        let generation = current.generation
+                        let work = DispatchWorkItem { [weak self] in
+                            try? self?.flushPendingChanges(expectedGeneration: generation)
+                        }
+                        current.pendingSave?.work.cancel()
+                        current.pendingSave = State.PendingSave(generation: generation, work: work)
+                        saveQueue.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
+                    }
+                    return (current.generation, Array(current.observers.values))
                 }
-                return (current.generation, Array(current.observers.values))
+                if let (generation, _) = commit, let encoded {
+                    persistEncoded(encoded, generation: generation)
+                }
+                return commit
+            }
+
+            let commit: (UInt64, [@Sendable (CursorHaloSettings) -> Void])?
+            if replacementRevision != nil {
+                do {
+                    commit = try persistenceLock.withLock {
+                        guard state.withLock({ $0.generation == baseGeneration }) else { return nil }
+                        // Reject newer bytes before publishing settings or notifying the app.
+                        if let future = storedFutureVersion(expectedGeneration: baseGeneration) { throw future }
+                        return try commitAndPersist()
+                    }
+                } catch let future as StoredFutureVersion {
+                    recordLoadFailure(future.error, data: future.data, expectedGeneration: future.generation)
+                    throw future.protection.writeError
+                }
+            } else {
+                commit = try commitAndPersist()
             }
 
             if let (generation, observers) = commit {
-                if let encoded { persistEncoded(encoded, generation: generation) }
                 if generation != baseGeneration {
                     notify(updated, generation: generation, observers: observers)
                 }
@@ -658,10 +683,7 @@ public final class SettingsStore: @unchecked Sendable {
 
     private static func checkFutureVersionGuard(_ guardState: FutureVersionGuard?) throws {
         if let guardState {
-            throw SettingsStoreError.futureVersionProtected(
-                found: guardState.found,
-                supported: guardState.supported
-            )
+            throw guardState.writeError
         }
     }
 
