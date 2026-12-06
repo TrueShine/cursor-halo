@@ -24,6 +24,7 @@ let package = Package(
             "HaloCore",
             .product(name: "HaloEffects", package: "HaloEffects"),
             .product(name: "HaloSettings", package: "HaloSettings"),
+            .product(name: "HaloSettingsUI", package: "HaloSettingsUI"),
         ], path: "Tests/HaloCoreTests"),
     ]
 )

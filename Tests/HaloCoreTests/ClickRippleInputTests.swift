@@ -4,6 +4,7 @@ import HaloSettings
 import QuartzCore
 import XCTest
 @testable import HaloCore
+@testable import HaloSettingsUI
 
 final class ClickRippleInputTests: XCTestCase {
     @MainActor func testGlobalAndLocalMouseDownReachTheCorrectRippleAtTheEventLocation() async throws {
@@ -43,6 +44,54 @@ final class ClickRippleInputTests: XCTestCase {
         let reversedRings = try XCTUnwrap(rippleLayer.sublayers?.suffix(2))
         XCTAssertEqual(try startScale(of: XCTUnwrap(reversedRings.first)), 1)
         XCTAssertEqual(try startScale(of: XCTUnwrap(reversedRings.last)), 0.18)
+    }
+
+    @MainActor func testClickDirectionChangesPreviewBeforeApplyAndOverlayAfterApply() async throws {
+        let suite = "ClickRippleInputTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        let model = SettingsModel(store: store, hotkeys: HotkeyManager(backend: FakeBackend()))
+        let host = CALayer()
+        let frame = CGRect(x: -500, y: 100, width: 500, height: 400)
+        let effects = OverlayEffects(frames: [frame], layers: [host], settings: store.settings.effects)
+        let observation = store.addObserver { settings in
+            MainActor.assumeIsolated { effects.apply(settings.effects) }
+        }
+        defer { observation.cancel() }
+        let surface = try XCTUnwrap(host.sublayers?.last)
+
+        func actualScales() throws -> [Double] {
+            try [NSEvent.EventType.leftMouseDown, .rightMouseDown].map { type in
+                let input = OverlayMouseEvent(type: type, locationInWindow: CGPoint(x: -410, y: 170))
+                effects.click(try XCTUnwrap(input.clickButton), at: input.globalLocation)
+                return try startScale(of: XCTUnwrap(surface.sublayers?.last))
+            }
+        }
+
+        func checkPreview(outward: Bool) throws {
+            let preview = EffectPreview(effect: .clickRipple, settings: model.previewEffects)
+            let leftStart = preview.rippleFrames(at: 0.24).map(\.scale)
+            let leftLater = preview.rippleFrames(at: 0.44).map(\.scale)
+            let rightStart = preview.rippleFrames(at: 0.76).map(\.scale)
+            let rightLater = preview.rippleFrames(at: 0.96).map(\.scale)
+            XCTAssertEqual(leftStart, [outward ? 0.18 : 1])
+            XCTAssertEqual(rightStart, [outward ? 1 : 0.18])
+            XCTAssertEqual(try XCTUnwrap(leftStart.first) < XCTUnwrap(leftLater.first), outward)
+            XCTAssertEqual(try XCTUnwrap(rightStart.first) < XCTUnwrap(rightLater.first), !outward)
+        }
+
+        try checkPreview(outward: true)
+        model.clickDirectionBinding.wrappedValue = true
+        try checkPreview(outward: false)
+        XCTAssertEqual(try actualScales(), [0.18, 1])
+        XCTAssertFalse(SettingsStore(userDefaults: defaults).settings.effects.clickRipple.reversesDirections)
+
+        model.applyEffectEdits()
+        try checkPreview(outward: false)
+        XCTAssertEqual(try actualScales(), [1, 0.18])
+        XCTAssertTrue(SettingsStore(userDefaults: defaults).settings.effects.clickRipple.reversesDirections)
+        XCTAssertFalse(model.hasEffectEdits)
     }
 
     private func startScale(of ring: CALayer) throws -> Double {

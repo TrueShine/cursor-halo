@@ -17,6 +17,7 @@ final class SettingsModel {
     @ObservationIgnored private var suspendedBindings: HotkeyBindings?
     @ObservationIgnored private var effectsReplacementRevision: UInt64
     private var sliderEdits: [WritableKeyPath<EffectSettings, Double>: SliderEdit] = [:]
+    private var clickDirectionEdit: Bool?
 
     private(set) var settings: CursorHaloSettings
     private(set) var isWriteProtected: Bool
@@ -61,33 +62,47 @@ final class SettingsModel {
         }
     }
 
-    var hasSliderEdits: Bool { !sliderEdits.isEmpty }
+    var clickDirectionBinding: Binding<Bool> {
+        Binding {
+            self.clickDirectionEdit ?? self.settings.effects.clickRipple.reversesDirections
+        } set: { newValue in
+            guard !self.isWriteProtected else { return }
+            let current = self.settings.effects.clickRipple.reversesDirections
+            self.clickDirectionEdit = newValue == current ? nil : newValue
+        }
+    }
+
+    var hasEffectEdits: Bool { !sliderEdits.isEmpty || clickDirectionEdit != nil }
 
     var previewEffects: EffectSettings {
         var preview = settings.effects
         for (keyPath, edit) in sliderEdits { preview[keyPath: keyPath] = edit.value }
+        if let clickDirectionEdit { preview.clickRipple.reversesDirections = clickDirectionEdit }
         return preview.clamped()
     }
 
-    func applySliderEdits() {
+    func applyEffectEdits() {
         refreshFromStore()
-        guard hasSliderEdits else { return }
+        guard hasEffectEdits else { return }
         let edits = sliderEdits
+        let clickDirection = clickDirectionEdit
         do {
             try store.applyEffectEdits(replacementRevision: effectsReplacementRevision) { effects in
                 for (keyPath, edit) in edits where effects[keyPath: keyPath] == edit.original {
                     effects[keyPath: keyPath] = edit.value
                 }
+                if let clickDirection { effects.clickRipple.reversesDirections = clickDirection }
             }
-            discardSliderEdits()
+            discardEffectEdits()
         } catch {
             reportError(error, fallback: "효과 설정을 적용하지 못했습니다. 다시 시도해 주세요.")
         }
         refreshFromStore()
     }
 
-    func discardSliderEdits() {
-        if hasSliderEdits { sliderEdits.removeAll() }
+    func discardEffectEdits() {
+        if !sliderEdits.isEmpty { sliderEdits.removeAll() }
+        if clickDirectionEdit != nil { clickDirectionEdit = nil }
     }
 
     func applyPreset(_ id: String) {
@@ -222,10 +237,11 @@ final class SettingsModel {
         let updated = snapshot.settings
         if effectsReplacementRevision != snapshot.replacementRevision {
             effectsReplacementRevision = snapshot.replacementRevision
-            discardSliderEdits()
-        } else if updated.effects != settings.effects, hasSliderEdits {
+            discardEffectEdits()
+        } else if updated.effects != settings.effects, hasEffectEdits {
             let validEdits = sliderEdits.filter { updated.effects[keyPath: $0.key] == $0.value.original }
             if validEdits != sliderEdits { sliderEdits = validEdits }
+            if clickDirectionEdit == updated.effects.clickRipple.reversesDirections { clickDirectionEdit = nil }
         }
         let bindingsChanged = updated.hotkeys != settings.hotkeys
         if updated != settings { settings = updated }

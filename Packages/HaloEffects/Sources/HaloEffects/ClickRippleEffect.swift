@@ -12,6 +12,10 @@ import QuartzCore
             case .other: return nil
             }
         }
+
+        public var scales: (start: Double, end: Double) {
+            self == .outward ? (0.18, 1) : (1, 0.18)
+        }
     }
 
     public var settings: ClickRippleSettings
@@ -70,8 +74,8 @@ import QuartzCore
         ring.opacity = 0
 
         let scale = CABasicAnimation(keyPath: "transform.scale")
-        scale.fromValue = direction == .outward ? 0.18 : 1
-        scale.toValue = direction == .outward ? 1 : 0.18
+        scale.fromValue = direction.scales.start
+        scale.toValue = direction.scales.end
         scale.duration = duration
         scale.timingFunction = CAMediaTimingFunction(name: .easeOut)
 
