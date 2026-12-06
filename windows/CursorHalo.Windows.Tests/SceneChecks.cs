@@ -11,6 +11,7 @@ internal static class SceneChecks
         SmokeChecks.Run();
         MixedDpiBoundary();
         TrailSampling();
+        TrailJoin();
         AnimationLifecycle();
         Check(DesktopInput.ButtonDown(0x0005) == (ClickButtons.Left | ClickButtons.Right) &&
             DesktopInput.ButtonDown(0x000A) == ClickButtons.None, "Raw Input button-down decoding");
@@ -85,6 +86,23 @@ internal static class SceneChecks
         scene.ClearPointer();
         Check(scene.Cursor is null && scene.Ripples.Count == 0 &&
             double.IsPositiveInfinity(scene.NextFrameAt(5)), "Resetting the pointer should stop pending frames.");
+    }
+
+    private static void TrailJoin()
+    {
+        var scene = new EffectScene();
+        scene.Configure(new EffectSettings
+        {
+            Highlight = new(Enabled: false),
+            Trail = new(Enabled: true, LineWidth: 10, Lifetime: 1, ColorMode: TrailColorMode.Sunset)
+        }, true, 0);
+        scene.Sample(new Point(16, 16), 0);
+        scene.Sample(new Point(54, 16), .02);
+        scene.Sample(new Point(54, 54), .04);
+        scene.Advance(.04);
+        var frame = SmokeChecks.Render(scene, new Rect(0, 0, 80, 80), .04);
+        Check(SmokeChecks.Alpha(frame, 54, 16) == 204 && SmokeChecks.Alpha(frame, 53, 17) <= 204 &&
+            SmokeChecks.Alpha(frame, 32, 16) is > 0 and <= 204, "Adjacent trail segments should not compound opacity.");
     }
 
     internal static void Check(bool result, string message)

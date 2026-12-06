@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Media;
 
 namespace CursorHalo.Windows;
 
@@ -9,7 +10,7 @@ internal enum ClickButtons { None = 0, Left = 1, Right = 2 }
 
 internal readonly record struct EffectPoint(Point Position, double Scale);
 internal readonly record struct Ripple(EffectPoint Point, ClickButtons Button, double Time);
-internal readonly record struct TrailMark(EffectPoint? Start, EffectPoint End, double Time);
+internal readonly record struct TrailMark(EffectPoint? Start, EffectPoint End, double Time, Geometry? Line = null);
 
 internal sealed class EffectScene
 {
@@ -78,6 +79,8 @@ internal sealed class EffectScene
             if (now - pending.Time < Effects.Trail.Lifetime && pending.Time - previous.Time < Effects.Trail.Lifetime)
                 EmitTrail(pending.Point, pending.Time);
         }
+        if (Effects.Trail.Style == TrailStyle.Line)
+            PrepareLineGeometry();
     }
 
     internal double NextFrameAt(double now)
@@ -170,6 +173,33 @@ internal sealed class EffectScene
         lastSample = null;
         pendingSample = null;
         trail.Clear();
+    }
+
+    private void PrepareLineGeometry()
+    {
+        for (int index = 0; index < trail.Count; index++)
+        {
+            var mark = trail[index];
+            if (mark.Line is not null || mark.Start is not { } start) continue;
+            var delta = mark.End.Position - start.Position;
+            double length = delta.Length;
+            double radius = Effects.Trail.LineWidth * mark.End.Scale / 2;
+            var along = length > 0 ? delta / length : new Vector(1, 0);
+            var transform = new Matrix(along.X, along.Y, -along.Y, along.X, start.Position.X, start.Position.Y);
+            var capsule = new RectangleGeometry(new Rect(-radius, -radius, length + 2 * radius, 2 * radius),
+                radius, radius, new MatrixTransform(transform));
+            capsule.Freeze();
+            for (int olderIndex = 0; olderIndex < index; olderIndex++)
+            {
+                var older = trail[olderIndex];
+                if (older.Line is not { } line || !line.Bounds.IntersectsWith(capsule.Bounds)) continue;
+                // The newer mark owns their shared pixels, with no double opacity at a join.
+                var trimmed = Geometry.Combine(line, capsule, GeometryCombineMode.Exclude, null);
+                trimmed.Freeze();
+                trail[olderIndex] = older with { Line = trimmed };
+            }
+            trail[index] = mark with { Line = capsule };
+        }
     }
 
     private double TrailDeadline() =>

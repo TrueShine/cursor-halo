@@ -127,14 +127,10 @@ internal static class EffectRenderer
         var color = TrailColor(settings, mark.Time);
         var brush = Brush(color, settings.Opacity * (1 - progress));
         double scale = mark.End.Scale;
-        if (settings.Style == TrailStyle.Line && mark.Start is { } start)
+        if (settings.Style == TrailStyle.Line)
         {
-            var pen = new Pen(brush, settings.LineWidth * scale)
-            {
-                StartLineCap = PenLineCap.Round,
-                EndLineCap = PenLineCap.Round
-            };
-            context.DrawLine(pen, start.Position, mark.End.Position);
+            if (mark.Line is { } line)
+                context.DrawGeometry(brush, null, line);
             return;
         }
         double size = settings.ParticleSize * scale;
@@ -194,6 +190,7 @@ internal static class EffectRenderer
 
     internal static Rect TrailBounds(TrailMark mark, TrailSettings settings)
     {
+        if (mark.Line is { } line) return line.Bounds;
         double extent = settings.Style == TrailStyle.Line
             ? settings.LineWidth * mark.End.Scale / 2
             : settings.ParticleSize * mark.End.Scale * 2.5;
