@@ -23,6 +23,7 @@ import QuartzCore
         didSet {
             guard settings != oldValue else { return }
             applyStyle()
+            if opacity == 0 { pendingLines.removeAll(keepingCapacity: true) }
             if settings.style != oldValue.style {
                 clearCursor()
                 removeMarks()
@@ -37,6 +38,7 @@ import QuartzCore
     private var slots: [Slot] = []
     private var sequence: CGFloat = 0
     private var buffer = TrailPointBuffer()
+    private var pendingLines: [(start: CGPoint, end: CGPoint, time: TimeInterval)] = []
     private var baseColor = CGColor(srgbRed: 1, green: 45/255, blue: 146/255, alpha: 1)
     private var palette: TrailPalette?
     private var palettePeriod: TimeInterval = 1.5
@@ -82,40 +84,86 @@ import QuartzCore
         buffer = TrailPointBuffer()
     }
 
+    /// Discard unrendered movement when the app resynchronizes the cursor position.
+    public func discardRecordedLine() {
+        clearCursor()
+        pendingLines.removeAll(keepingCapacity: true)
+    }
+
     public func update(point: CGPoint, time: TimeInterval) {
         guard isEnabled, surface.layer.superlayer != nil, opacity > 0,
               let mark = buffer.record(point: point, time: time, interval: interval, lifetime: lifetime) else { return }
-        let isLine = settings.style == .line
-        if isLine, mark.start == nil { return }
+        if settings.style == .line, mark.start == nil { return }
+        drawMark(from: mark.start, to: mark.end, time: time)
+    }
 
+    /// Capture delivered cursor positions separately from the overlay's render cadence.
+    public func recordLineMovement(point: CGPoint, time: TimeInterval) {
+        guard isEnabled, settings.style == .line, surface.layer.superlayer != nil, opacity > 0,
+              let mark = buffer.record(point: point, time: time, interval: interval, lifetime: lifetime,
+                                       sampleFastMotion: true) else { return }
+        enqueueLine(mark, time: time)
+    }
+
+    private func enqueueLine(_ mark: TrailPointBuffer.Mark, time: TimeInterval) {
+        guard let start = mark.start else { return }
+        // If rendering stalls, keep the newest segments and bound work on the next frame.
+        if pendingLines.count == 4 { pendingLines.removeFirst() }
+        pendingLines.append((start, mark.end, time))
+    }
+
+    public func renderRecordedLine(at time: TimeInterval) -> TimeInterval? {
+        var deadline = buffer.lineEndpointDeadline(interval: interval, lifetime: lifetime)
+        if let due = deadline, due <= time {
+            if let endpoint = buffer.finishLine(at: time, lifetime: lifetime) {
+                enqueueLine(endpoint.mark, time: endpoint.time)
+            }
+            deadline = nil
+        }
+        for line in pendingLines {
+            let remaining = min(lifetime, line.time + lifetime - time)
+            if remaining > 0 {
+                drawMark(from: line.start, to: line.end, time: line.time, remaining: remaining)
+            }
+        }
+        pendingLines.removeAll(keepingCapacity: true)
+        return deadline
+    }
+
+    private func drawMark(from start: CGPoint?, to end: CGPoint, time: TimeInterval, remaining: TimeInterval? = nil) {
         let color = palette?.color(at: time.truncatingRemainder(dividingBy: palettePeriod) / palettePeriod)
             ?? baseColor
         guard color.alpha > 0 else { return }
 
         let now = surface.layer.convertTime(CACurrentMediaTime(), from: nil)
+        let duration = remaining ?? lifetime
+        let expiresAt = now + duration
         let index = acquireSlot(at: now)
         let layer = slots[index].layer
         let scale = surface.layer.contentsScale
         if layer.contentsScale != scale { layer.contentsScale = scale }
-        if isLine, let start = mark.start {
-            let line = drawLine(on: layer, from: start, to: mark.end, color: color)
-            trimOlderLines(overlapping: line, excluding: index, at: now)
+        let isLine = settings.style == .line
+        if isLine, let start {
+            let line = drawLine(on: layer, from: start, to: end, color: color)
+            trimOlderLines(overlapping: line, excluding: index, at: now, expiresAt: expiresAt)
             slots[index].line = line
         } else {
-            drawSparkle(on: layer, at: mark.end, color: color)
+            drawSparkle(on: layer, at: end, color: color)
             let angle = time.truncatingRemainder(dividingBy: 1) * 23 * .pi
-            drift.fromValue = mark.end
-            drift.toValue = CGPoint(x: mark.end.x + cos(angle) * size * 2, y: mark.end.y + sin(angle) * size * 2)
+            drift.fromValue = end
+            drift.toValue = CGPoint(x: end.x + cos(angle) * size * 2, y: end.y + sin(angle) * size * 2)
         }
 
         sequence += 1
         layer.zPosition = sequence
-        slots[index].reusableAt = now + lifetime
+        slots[index].reusableAt = expiresAt
         if layer.superlayer == nil { surface.layer.addSublayer(layer) }
         if !isLine {
             drift.beginTime = now
             layer.add(drift, forKey: "drift")
         }
+        fade.fromValue = opacity * (duration / lifetime)
+        fade.duration = duration
         fade.beginTime = now
         layer.add(fade, forKey: "lifetime")
     }
@@ -141,8 +189,6 @@ import QuartzCore
             palette = settings.rainbow ? .rainbow : nil
             palettePeriod = 1.5
         }
-        fade.fromValue = opacity
-        fade.duration = lifetime
         drift.duration = lifetime
     }
 
@@ -173,10 +219,11 @@ import QuartzCore
         return Line(fromSurface: toSurface.inverted(), path: path, bounds: path.boundingBoxOfPath)
     }
 
-    private func trimOlderLines(overlapping line: Line, excluding newest: Int, at time: TimeInterval) {
+    private func trimOlderLines(overlapping line: Line, excluding newest: Int, at time: TimeInterval,
+                                expiresAt: TimeInterval) {
         for index in slots.indices where index != newest {
-            // Keep a prior mark intact if a lifetime edit means it will outlast the new one.
-            guard slots[index].reusableAt > time, slots[index].reusableAt <= time + lifetime,
+            // Keep a prior mark intact if it will outlast the new one.
+            guard slots[index].reusableAt > time, slots[index].reusableAt <= expiresAt,
                   var older = slots[index].line, older.bounds.intersects(line.bounds) else { continue }
 
             let remainder = older.path.subtracting(line.path)
@@ -242,6 +289,7 @@ import QuartzCore
     }
 
     private func removeMarks() {
+        pendingLines.removeAll(keepingCapacity: true)
         for index in slots.indices {
             slots[index].reusableAt = -.infinity
             slots[index].line = nil

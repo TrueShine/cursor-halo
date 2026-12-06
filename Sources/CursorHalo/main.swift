@@ -44,12 +44,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     )
     var shownTarget: DisplayTargetMode?
-    /// 이동은 표시 프레임 간격에 최신 한 건만 반영한다. 간격 안에 몰린 이동만 미뤘다가 한 번 처리하고,
-    /// 상시 타이머·디스플레이 링크를 두지 않아 정지 CPU 0 을 지킨다.
+    /// 화면 갱신은 표시 프레임 간격에 한 번 한다. 간격 안의 선형 트레일 샘플은 따로 보관한다.
+    /// 상시 타이머·디스플레이 링크는 두지 않는다.
     var frameInterval: CFTimeInterval = 1.0 / 60
     var lastMoveAt: CFTimeInterval = 0
     var pendingMove: CGPoint?
-    var flushScheduled = false
+    private var pendingLineAt: TimeInterval?
+    private var moveFlush: (deadline: TimeInterval, item: DispatchWorkItem)?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         statusItem.button?.image = NSImage(systemSymbolName: "circle.circle", accessibilityDescription: "Cursor Halo")
@@ -101,6 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             rebuildWindows()
         } else {
             effects?.apply(settings.effects)
+            if pendingLineAt != nil, effects?.isLineMovementEnabled != true {
+                pendingLineAt = nil
+                scheduleMoveFlush()
+            }
         }
     }
 
@@ -138,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func tearDownWindows() {
         pendingMove = nil
+        pendingLineAt = nil
+        cancelMoveFlush()
         effects?.detach()
         effects = nil
         windows.forEach { $0.orderOut(nil) }
@@ -158,9 +165,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applyMove(_ global: CGPoint) {
+        cancelMoveFlush()
         pendingMove = nil
-        lastMoveAt = CACurrentMediaTime()
-        effects?.move(to: global, time: lastMoveAt)
+        lastMoveAt = ProcessInfo.processInfo.systemUptime
+        pendingLineAt = effects?.renderMovement(to: global, time: CACurrentMediaTime(), lineTime: lastMoveAt)
+        scheduleMoveFlush()
+    }
+
+    private func cancelMoveFlush() {
+        moveFlush?.item.cancel()
+        moveFlush = nil
+    }
+
+    private func scheduleMoveFlush() {
+        let nextFrame = lastMoveAt + frameInterval
+        let deadline = pendingMove != nil ? nextFrame : pendingLineAt.map { max(nextFrame, $0) }
+        guard deadline != moveFlush?.deadline else { return }
+        cancelMoveFlush()
+        guard let deadline else { return }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushMove() }
+        }
+        moveFlush = (deadline, item)
+        let delay = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func flushMove() {
+        moveFlush = nil
+        if let pendingMove { return applyMove(pendingMove) }
+        // A still-pending endpoint gets one frame even when no more move events arrive.
+        guard let pendingLineAt else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now >= pendingLineAt {
+            self.pendingLineAt = effects?.renderLineMovement(at: now)
+        }
+        scheduleMoveFlush()
     }
 
     /// 위치는 이벤트 자체에서 읽는다 (콜백 시점의 커서 위치가 아니라 클릭이 일어난 곳).
@@ -173,22 +213,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch event?.type {
         case .leftMouseDown?: button = .left
         case .rightMouseDown?: button = .right
-        case nil: button = nil
+        case nil:
+            effects.clearLineCursor(at: ProcessInfo.processInfo.systemUptime)
+            button = nil
         default:
-            let wait = lastMoveAt + frameInterval - CACurrentMediaTime()
-            guard wait > 0 else { return applyMove(global) }
-            // 같은 프레임 간격 안에 또 온 이동: 최신 좌표만 남기고 간격이 끝날 때 한 번 반영.
+            if let event { effects.recordLineMovement(to: global, time: event.timestamp) }
+            let nextFrame = lastMoveAt + frameInterval
+            guard nextFrame > ProcessInfo.processInfo.systemUptime else { return applyMove(global) }
+            // 다른 효과에 쓸 최신 좌표를 남기고 간격이 끝날 때 한 번 반영.
             pendingMove = global
-            if !flushScheduled {
-                flushScheduled = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.flushScheduled = false
-                        if let p = self.pendingMove { self.applyMove(p) }
-                    }
-                }
-            }
+            scheduleMoveFlush()
             return
         }
         // 클릭(과 시작·메뉴 닫힘 같은 위치 맞춤)은 기다리지 않고 바로 반영한다. 대기 중 이동은 버린다.
