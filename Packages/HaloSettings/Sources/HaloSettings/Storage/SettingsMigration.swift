@@ -213,7 +213,7 @@ public struct SettingsMigrator: Sendable {
         )
     }
 
-    private func detectSchemaVersion(in data: Data) throws -> Int {
+    func detectSchemaVersion(in data: Data) throws -> Int {
         let parsed: Any
         do {
             parsed = try JSONSerialization.jsonObject(with: data)

@@ -97,6 +97,75 @@ struct SettingsStoreTests {
         #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == data)
     }
 
+    @Test func reloadPreservesFutureVersionWrittenWhileLiveEditIsPending() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        let future = try saveFutureVersion(in: suite, whileEditing: store)
+        let error = SettingsMigrationError.unsupportedFutureVersion(found: 999, supported: SettingsSchema.currentVersion)
+
+        #expect(throws: error) { try store.reload() }
+        #expect(store.lastLoadError as? SettingsMigrationError == error)
+        #expect(store.isWriteBlockedForFutureVersion)
+        let backupKey = try #require(store.lastBackupKey)
+        #expect(defaults.data(forKey: backupKey) == future)
+        #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+    }
+
+    @Test func reloadFlushesPendingLiveEditsWithSupportedStorage() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        try store.save()
+        try store.updateLiveEffects { $0.spotlight.radius = 550 }
+
+        #expect(try store.reload().effects.spotlight.radius == 550)
+        #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
+    }
+
+    @Test func quittingWithPendingLiveEditsPreservesFutureVersion() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        let future = try saveFutureVersion(in: suite, whileEditing: store)
+
+        #expect(throws: SettingsStoreError.futureVersionProtected(found: 999, supported: SettingsSchema.currentVersion)) {
+            try store.flushPendingChanges()
+        }
+        #expect(store.isWriteBlockedForFutureVersion)
+        #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+
+        try store.resetToDefaults()
+        try store.flushPendingChanges()
+        #expect(SettingsStore(userDefaults: defaults).settings == .default)
+    }
+
+    @Test func idleSavePreservesFutureVersionWrittenWhileLiveEditIsPending() async throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        let future = try saveFutureVersion(in: suite, whileEditing: store)
+        let clock = ContinuousClock()
+        let timeout = clock.now + .seconds(5)
+        while !store.isWriteBlockedForFutureVersion,
+              defaults.data(forKey: SettingsStore.defaultStorageKey) == future,
+              clock.now < timeout {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(store.isWriteBlockedForFutureVersion)
+        #expect(defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+        try store.flushPendingChanges()
+    }
+
+    private func saveFutureVersion(in suite: String, whileEditing store: SettingsStore) throws -> Data {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let newer = SettingsStore(userDefaults: defaults, migrator: SettingsMigrator(targetVersion: 999))
+        try store.updateLiveEffects { $0.spotlight.radius = 550 }
+        try newer.save()
+        return try #require(defaults.data(forKey: SettingsStore.defaultStorageKey))
+    }
+
     @Test("Notifies closure observers and NotificationCenter without deadlocking on re-entrant reads")
     func notifiesObserversAndCancelsCleanly() throws {
         let (defaults, suiteName) = makeIsolatedDefaults()

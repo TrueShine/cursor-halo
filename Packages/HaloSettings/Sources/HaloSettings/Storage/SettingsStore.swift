@@ -70,10 +70,6 @@ public final class SettingsStore: @unchecked Sendable {
         var pendingSave: PendingSave?
     }
 
-    private struct PersistState {
-        var lastPersistedGeneration: UInt64 = 0
-    }
-
     private struct NotifyState {
         struct Payload {
             let generation: UInt64
@@ -92,7 +88,9 @@ public final class SettingsStore: @unchecked Sendable {
     private let notificationCenter: NotificationCenter
     private let saveQueue = DispatchQueue(label: "com.trueshine.cursorhalo.settings.save", qos: .utility)
     private let state: OSAllocatedUnfairLock<State>
-    private let persistState = OSAllocatedUnfairLock(initialState: PersistState())
+    // Serialize the stored-version check and writes across stores sharing a defaults domain.
+    private static let persistenceLock = OSAllocatedUnfairLock(initialState: ())
+    private var lastPersistedGeneration: UInt64 = 0
     private let notifyState = OSAllocatedUnfairLock(initialState: NotifyState())
 
     /// Creates a `SettingsStore` backed by `userDefaults`.
@@ -276,7 +274,8 @@ public final class SettingsStore: @unchecked Sendable {
         }
         guard let (snapshot, generation) = pending else { return }
         let encoded = try migrator.encode(snapshot, prettyPrinted: false)
-        persistEncoded(encoded, generation: generation)
+        let future = persistEncoded(encoded, generation: generation, checkingStoredVersion: true)
+        try Self.checkFutureVersionGuard(future)
     }
 
     /// Saves the current in-memory settings to `UserDefaults`.
@@ -293,7 +292,11 @@ public final class SettingsStore: @unchecked Sendable {
     /// Reloads and migrates settings from `UserDefaults`, throwing on decoding or migration failure.
     @discardableResult
     public func reload() throws -> CursorHaloSettings {
-        try flushPendingChanges()
+        do {
+            try flushPendingChanges()
+        } catch SettingsStoreError.futureVersionProtected(let found, let supported) {
+            throw SettingsMigrationError.unsupportedFutureVersion(found: found, supported: supported)
+        }
         guard let storedData = userDefaults.data(forKey: storageKey) else {
             let defaults = CursorHaloSettings.default
             let (generation, observers) = state.withLock { current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void]) in
@@ -311,14 +314,7 @@ public final class SettingsStore: @unchecked Sendable {
         do {
             result = try migrator.decodeAndMigrate(storedData)
         } catch {
-            let backupKey = Self.backupRawData(storedData, in: userDefaults, storageKey: storageKey)
-            state.withLock { current in
-                current.lastLoadError = error
-                current.lastBackupKey = backupKey
-                if case let SettingsMigrationError.unsupportedFutureVersion(found, supported) = error {
-                    current.futureVersionGuard = FutureVersionGuard(found: found, supported: supported)
-                }
-            }
+            recordLoadFailure(error, data: storedData)
             throw error
         }
 
@@ -607,16 +603,50 @@ public final class SettingsStore: @unchecked Sendable {
         }
     }
 
-    private func persistEncoded(_ data: Data, generation: UInt64) {
-        persistState.withLock { current in
-            guard generation > current.lastPersistedGeneration else { return }
+    @discardableResult
+    private func persistEncoded(
+        _ data: Data,
+        generation: UInt64,
+        checkingStoredVersion: Bool = false
+    ) -> FutureVersionGuard? {
+        let future = Self.persistenceLock.withLock { _ -> FutureVersionGuard? in
+            guard generation > lastPersistedGeneration else { return nil }
+            if checkingStoredVersion,
+               let storedData = userDefaults.data(forKey: storageKey),
+               let version = try? migrator.detectSchemaVersion(in: storedData),
+               version > migrator.targetVersion {
+                let supported = migrator.targetVersion
+                recordLoadFailure(
+                    SettingsMigrationError.unsupportedFutureVersion(found: version, supported: supported),
+                    data: storedData,
+                    expectedGeneration: generation
+                )
+                return FutureVersionGuard(found: version, supported: supported)
+            }
             userDefaults.set(data, forKey: storageKey)
-            current.lastPersistedGeneration = generation
+            lastPersistedGeneration = generation
+            return nil
         }
+        if let future { return future }
         state.withLock { current in
             guard let pending = current.pendingSave, pending.generation <= generation else { return }
             pending.work.cancel()
             current.pendingSave = nil
+        }
+        return nil
+    }
+
+    private func recordLoadFailure(_ error: Error, data: Data, expectedGeneration: UInt64? = nil) {
+        let backupKey = Self.backupRawData(data, in: userDefaults, storageKey: storageKey)
+        state.withLock { current in
+            guard expectedGeneration == nil || current.generation == expectedGeneration else { return }
+            current.lastLoadError = error
+            current.lastBackupKey = backupKey
+            if case let SettingsMigrationError.unsupportedFutureVersion(found, supported) = error {
+                current.futureVersionGuard = FutureVersionGuard(found: found, supported: supported)
+                current.pendingSave?.work.cancel()
+                current.pendingSave = nil
+            }
         }
     }
 

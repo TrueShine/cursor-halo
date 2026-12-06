@@ -7,9 +7,19 @@ import QuartzCore
         let outer: CGFloat
         let scale: CGFloat
     }
-    private static var lastBitmapGeometry: BitmapGeometry?
-    // Nearby displays share the same tile at the same scale. The layers own its lifetime.
-    private static weak var lastBitmap: CGImage?
+    private final class CachedBitmap {
+        let geometry: BitmapGeometry
+        weak var image: CGImage?
+
+        init(geometry: BitmapGeometry, image: CGImage) {
+            self.geometry = geometry
+            self.image = image
+        }
+    }
+
+    // Keep recent geometries for mixed-scale displays. The layers own the images.
+    private static let bitmapCacheCapacity = 3
+    private static var cachedBitmaps: [CachedBitmap] = []
 
     public var settings: SpotlightSettings {
         didSet {
@@ -190,9 +200,9 @@ import QuartzCore
     }
 
     private static func radialMask(for geometry: BitmapGeometry) -> CGImage? {
-        if lastBitmapGeometry == geometry, let lastBitmap { return lastBitmap }
+        if let image = cachedBitmaps.first(where: { $0.geometry == geometry })?.image { return image }
         let diameter = (geometry.outer + tileBorder) * 2
-        // Bound the cached grayscale+alpha bitmap to 32 MiB.
+        // Bound each grayscale+alpha bitmap to 32 MiB.
         let pixels = min(Int(ceil(diameter * geometry.scale)), 4096)
         let colorSpace = CGColorSpaceCreateDeviceGray()
         guard let context = CGContext(
@@ -236,9 +246,10 @@ import QuartzCore
             }
             if y != last - y { memcpy(data.advanced(by: (last - y) * bytesPerRow), row, pixels * 2) }
         }
-        let image = context.makeImage()
-        lastBitmapGeometry = geometry
-        lastBitmap = image
+        guard let image = context.makeImage() else { return nil }
+        cachedBitmaps.removeAll { $0.image == nil }
+        if cachedBitmaps.count == bitmapCacheCapacity { cachedBitmaps.removeFirst() }
+        cachedBitmaps.append(CachedBitmap(geometry: geometry, image: image))
         return image
     }
 }
