@@ -1,23 +1,25 @@
 # ![Cursor Halo](assets/banner/cursor-halo-banner.png)
 
-[![최신 릴리스](https://img.shields.io/github/v/release/TrueShine/cursor-halo)](https://github.com/TrueShine/cursor-halo/releases) [![테스트 상태](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml) ![macOS 14 이상](https://img.shields.io/badge/macOS-14%2B-blue?logo=apple)
+**English** · [한국어](README.ko.md)
 
-macOS 메뉴바 앱 — 마우스 커서 하이라이트, 클릭 물결, 스포트라이트, 트레일 효과.
+[![Latest release](https://img.shields.io/github/v/release/TrueShine/cursor-halo)](https://github.com/TrueShine/cursor-halo/releases) [![CI status](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml) ![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-blue?logo=apple)
 
-**설치: [docs/INSTALL.md](docs/INSTALL.md)** (최신 버전은 [Releases](https://github.com/TrueShine/cursor-halo/releases/latest)) · 변경 내역: [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md)
+A macOS menu bar app with cursor highlighting, click ripples, a spotlight, and cursor trails.
 
-- 기획: [docs/PLAN.md](docs/PLAN.md)
-- 경쟁 조사: [docs/RESEARCH.md](docs/RESEARCH.md)
-- M0 기술 검증 실행 방법·체크리스트: [docs/M0-CHECKLIST.md](docs/M0-CHECKLIST.md)
+**[Installation guide](docs/INSTALL.md)** (in Korean) · [Download the latest release](https://github.com/TrueShine/cursor-halo/releases/latest) · [Release notes](docs/RELEASE_NOTES.md)
 
-## 빌드·실행
+- [Project plan](docs/PLAN.md)
+- [Competitive research](docs/RESEARCH.md)
+- [M0 technical validation instructions and checklist](docs/M0-CHECKLIST.md)
+
+## Build and run
 
 ```sh
 ./scripts/make-app.sh && open build/CursorHalo.app
-# 릴리스와 같은 유니버설 빌드: VERSION=0.1.0 UNIVERSAL=1 ./scripts/make-app.sh
+# Universal build, as used for releases: VERSION=0.1.0 UNIVERSAL=1 ./scripts/make-app.sh
 ```
 
-릴리스는 `v*` 태그 푸시 시 `.github/workflows/release.yml`이 테스트 → 유니버설 빌드 → ad-hoc 서명 → zip·SHA256 → GitHub 릴리스까지 만든다. 본문은 `docs/RELEASE_NOTES.md`의 해당 버전 절.
+Pushing a `v*` tag triggers `.github/workflows/release.yml`. It runs the tests, creates a universal build, signs it ad hoc, creates a ZIP archive and its SHA-256 checksum, and publishes the GitHub release. The release description comes from the corresponding version section in `docs/RELEASE_NOTES.md`.
 
-비공증 ad-hoc 서명이라 다른 Mac에서 처음 열 때 Gatekeeper 경고가 뜬다 — 해결 방법은 [docs/INSTALL.md](docs/INSTALL.md#3-첫-실행--gatekeeper-경고-해결).
-macOS 14(Sonoma) 이상 대상이나 Sonoma 실기기 검증은 아직 안 했다.
+The app uses ad hoc signing without Apple notarization, so Gatekeeper shows a warning the first time you open it on another Mac. See the [first-launch instructions](docs/INSTALL.md#3-첫-실행--gatekeeper-경고-해결) (in Korean).
+Cursor Halo targets macOS 14 (Sonoma) or later. Testing on a physical Mac running Sonoma is still pending.
