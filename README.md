@@ -1,4 +1,6 @@
-# Cursor Halo
+# ![Cursor Halo](assets/banner/cursor-halo-banner.png)
+
+[![최신 릴리스](https://img.shields.io/github/v/release/TrueShine/cursor-halo)](https://github.com/TrueShine/cursor-halo/releases) [![테스트 상태](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/TrueShine/cursor-halo/actions/workflows/build.yml) ![macOS 14 이상](https://img.shields.io/badge/macOS-14%2B-blue?logo=apple)
 
 macOS 메뉴바 앱 — 마우스 커서 하이라이트, 클릭 물결, 스포트라이트, 트레일 효과.
 

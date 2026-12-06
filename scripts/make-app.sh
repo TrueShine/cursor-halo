@@ -11,7 +11,8 @@ ARCH_FLAGS=""
 swift build -c release $ARCH_FLAGS
 APP=build/CursorHalo.app
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp assets/icon/AppIcon.icns "$APP/Contents/Resources/"
 # shellcheck disable=SC2086
 cp "$(swift build -c release $ARCH_FLAGS --show-bin-path)/CursorHalo" "$APP/Contents/MacOS/"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -22,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Cursor Halo</string>
   <key>CFBundleDisplayName</key><string>Cursor Halo</string>
   <key>CFBundleExecutable</key><string>CursorHalo</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Cursor Halo 앱 아이콘">
+  <defs>
+    <linearGradient id="background" gradientUnits="userSpaceOnUse" x1="64" y1="64" x2="960" y2="960">
+      <stop stop-color="#222F50"/>
+      <stop offset="1" stop-color="#080B14"/>
+    </linearGradient>
+    <path id="tile" d="M512 65 C700 65 807 65 883 141 C959 217 959 324 959 512 C959 700 959 807 883 883 C807 959 700 959 512 959 C324 959 217 959 141 883 C65 807 65 700 65 512 C65 324 65 217 141 141 C217 65 324 65 512 65 Z"/>
+    <clipPath id="tile-clip"><use href="#tile"/></clipPath>
+  </defs>
+  <use href="#tile" fill="url(#background)"/>
+  <use href="#tile" fill="none" stroke="#879BC8" stroke-opacity=".31" stroke-width="8" clip-path="url(#tile-clip)"/>
+  <g fill="none" stroke="#FFC21A">
+    <circle cx="422" cy="359" r="204" stroke-opacity=".2" stroke-width="8"/>
+    <circle cx="422" cy="359" r="163" stroke-opacity=".4" stroke-width="11"/>
+    <circle cx="422" cy="359" r="120" fill="#FFC21A" fill-opacity=".13" stroke-width="27"/>
+  </g>
+  <path d="M422 359 L462 696 L533 620 L595 759 L664 728 L600 589 L708 593 Z" fill="#FFFFFF" stroke="#080B14" stroke-width="22" stroke-linejoin="round"/>
+</svg>
