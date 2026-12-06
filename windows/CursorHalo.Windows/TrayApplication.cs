@@ -46,6 +46,7 @@ internal static class TrayApplication
             {
                 ReadAppliedSettings = () => settings.Current,
                 ReadStartupWarning = () => settings.StartupWarning,
+                ReadDisplays = DesktopOverlay.GetDisplays,
                 OfferRecoverySave = settings.RequiresRecovery
             };
             settingsWindow.Closed += (_, _) => settingsWindow = null;

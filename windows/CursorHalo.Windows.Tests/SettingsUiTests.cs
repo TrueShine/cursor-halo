@@ -20,6 +20,7 @@ internal static class SettingsUiTests
         ApplyPreservesUneditedChanges();
         ExplicitPresetLoadAppliesAsUnit();
         StartupRecoveryCanSaveDefaults();
+        MonitorListFollowsTopology();
         MinimumSizeLayout();
         RenderEffectPreviews();
         Console.WriteLine("Settings UI tested offscreen at 100% and 150% scale.");
@@ -149,6 +150,29 @@ internal static class SettingsUiTests
                 !Find<Button>(recovery, "ApplySettings").IsEnabled, "Recovery Apply must clear the pending preset load.");
         }
         finally { recovery.Close(); }
+    }
+
+    private static void MonitorListFollowsTopology()
+    {
+        var second = new DisplayInfo(@"\\.\DISPLAY2", "Display 2", default);
+        var third = new DisplayInfo(@"\\.\DISPLAY3", "Display 3", default);
+        IReadOnlyList<DisplayInfo> connected = [third];
+        var window = new SettingsWindow(new AppSettings { DisplayDevice = second.DeviceName }, [second],
+            (_, _) => throw new InvalidOperationException("Unexpected Apply."), null) { ReadDisplays = () => connected };
+        try
+        {
+            var picker = Find<ComboBox>(window, "DisplayDevice");
+            static object? Field(object item, string name) => item.GetType().GetProperty(name)!.GetValue(item);
+            string Labels() => string.Join("|", picker.Items.Cast<object>().Select(item => Field(item, "Label")));
+            Check(Labels() == "All monitors|Display 2", "The initial monitor list must come from the opened enumeration.");
+            typeof(ComboBox).GetMethod("OnDropDownOpened", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(picker, [EventArgs.Empty]);
+            Check(Labels() == $"All monitors|Display 3|Disconnected monitor ({second.DeviceName})" &&
+                (string?)Field(picker.SelectedItem, "Value") == second.DeviceName &&
+                !Find<Button>(window, "ApplySettings").IsEnabled,
+                "Opening the list must show current monitors and keep a detached selection without editing the draft.");
+        }
+        finally { window.Close(); }
     }
 
     private static void LoadPreset(SettingsWindow window, Preset preset)

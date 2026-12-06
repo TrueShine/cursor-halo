@@ -29,6 +29,8 @@ internal sealed partial class SettingsWindow : Window
     private bool presetLoaded;
 
     internal Func<AppSettings>? ReadAppliedSettings { get; init; }
+    // Re-enumerated when the monitor list opens so monitors added or removed while the window is open appear.
+    internal Func<IReadOnlyList<DisplayInfo>>? ReadDisplays { get; init; }
     internal Func<string?>? ReadStartupWarning { get; init; }
 
     internal bool OfferRecoverySave
@@ -112,20 +114,28 @@ internal sealed partial class SettingsWindow : Window
             value => draft = draft with { StartAtSignIn = value });
 
         Section(pane, "Target monitor");
-        var options = new List<Choice<string?>> { new(null, "All monitors") };
-        options.AddRange(displays.Select(display => new Choice<string?>(display.DeviceName, display.Label)));
-        var displayPicker = ChoiceBox(options);
+        var displayPicker = ChoiceBox(new[] { new Choice<string?>(null, "All monitors") });
         NameControl(displayPicker, "DisplayDevice", "Show effects on");
         AddField(pane, "Show effects on", displayPicker);
-        refreshInputs.Add(() =>
+        void RefreshDisplays()
         {
             // Retain a disconnected selection from the saved or imported settings.
-            var items = options.ToList();
+            var items = new List<Choice<string?>> { new(null, "All monitors") };
+            items.AddRange(displays.Select(display => new Choice<string?>(display.DeviceName, display.Label)));
             if (draft.DisplayDevice is { } id && items.All(item => item.Value != id))
                 items.Add(new Choice<string?>(id, $"Disconnected monitor ({id})"));
             displayPicker.ItemsSource = items;
             displayPicker.SelectedItem = items.First(item => item.Value == draft.DisplayDevice);
-        });
+        }
+        refreshInputs.Add(RefreshDisplays);
+        displayPicker.DropDownOpened += (_, _) =>
+        {
+            try { displays = ReadDisplays?.Invoke() ?? displays; }
+            catch (System.ComponentModel.Win32Exception) { return; }
+            refreshing = true;
+            try { RefreshDisplays(); }
+            finally { refreshing = false; }
+        };
         displayPicker.SelectionChanged += (_, _) =>
         {
             if (refreshing || displayPicker.SelectedItem is not Choice<string?> choice)
