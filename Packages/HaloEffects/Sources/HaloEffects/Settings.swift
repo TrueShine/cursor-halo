@@ -77,6 +77,10 @@ public struct TrailSettings: Codable, Equatable, Sendable {
         case line, sparkles
     }
 
+    public enum GradientPreset: String, Codable, Sendable {
+        case sunset, ocean, aurora, cottonCandy
+    }
+
     public var style: Style
     public var colorHex: String
     public var rainbow: Bool
@@ -85,11 +89,12 @@ public struct TrailSettings: Codable, Equatable, Sendable {
     public var lifetime: TimeInterval
     public var particlesPerSecond: Double
     public var opacity: Double
+    public var gradientPreset: GradientPreset?
 
     public init(
         style: Style = .line, colorHex: String = "#FF2D92", rainbow: Bool = false,
         lineWidth: Double = 8, particleSize: Double = 6, lifetime: TimeInterval = 0.6,
-        particlesPerSecond: Double = 60, opacity: Double = 0.8
+        particlesPerSecond: Double = 60, opacity: Double = 0.8, gradientPreset: GradientPreset? = nil
     ) {
         self.style = style
         self.colorHex = colorHex
@@ -99,5 +104,6 @@ public struct TrailSettings: Codable, Equatable, Sendable {
         self.lifetime = lifetime
         self.particlesPerSecond = particlesPerSecond
         self.opacity = opacity
+        self.gradientPreset = gradientPreset
     }
 }

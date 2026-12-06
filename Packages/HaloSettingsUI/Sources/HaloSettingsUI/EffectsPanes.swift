@@ -106,9 +106,17 @@ struct EffectsPanes {
                     "꼬리 길이 (페이드 시간)", \.effects.trail.lifetimeSeconds, TrailSettings.lifetimeRange, step: 0.05,
                     unit: .seconds)
                 slider("시작 투명도", \.effects.trail.opacity, TrailSettings.opacityRange, step: 0.01, unit: .percent)
-                Toggle("무지개 색", isOn: model.binding(\.effects.trail.isRainbow))
+                Picker("색상 모드", selection: model.binding(\.effects.trail.colorMode)) {
+                    Text("단색").tag(TrailSettings.ColorMode.solid)
+                    Text("무지개").tag(TrailSettings.ColorMode.rainbow)
+                    Text("노을").tag(TrailSettings.ColorMode.sunset)
+                    Text("바다").tag(TrailSettings.ColorMode.ocean)
+                    Text("오로라").tag(TrailSettings.ColorMode.aurora)
+                    Text("솜사탕").tag(TrailSettings.ColorMode.cottonCandy)
+                }
+                .pickerStyle(.menu)
                 ColorField("색", color: model.binding(\.effects.trail.color))
-                    .disabled(model.settings.effects.trail.isRainbow)
+                    .disabled(model.settings.effects.trail.colorMode != .solid)
             }
         }
         .formStyle(.grouped)

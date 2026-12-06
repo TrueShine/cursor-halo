@@ -33,7 +33,8 @@ public extension HaloEffects.TrailSettings {
     init(_ s: HaloSettings.TrailSettings) {
         self.init(style: s.style == .sparkleParticles ? .sparkles : .line, colorHex: s.color.hexString,
                   rainbow: s.isRainbow, lineWidth: s.lineWidth, particleSize: s.particleSize,
-                  lifetime: s.lifetimeSeconds, particlesPerSecond: s.particleBirthRate, opacity: s.opacity)
+                  lifetime: s.lifetimeSeconds, particlesPerSecond: s.particleBirthRate, opacity: s.opacity,
+                  gradientPreset: GradientPreset(rawValue: s.colorMode.rawValue))
     }
 }
 
