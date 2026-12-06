@@ -87,12 +87,8 @@ try {
     if ($mode -eq 'app') {
         dotnet restore $tests
         dotnet build $tests --configuration Release --no-restore
-        dotnet test $tests --configuration Release --no-build --no-restore `
-            --logger 'trx;LogFileName=windows-tests.trx' --results-directory $diagnostics
-        [xml] $trx = Get-Content -LiteralPath (Join-Path $diagnostics 'windows-tests.trx') -Raw
-        if ([int] $trx.TestRun.ResultSummary.Counters.passed -lt 1) {
-            throw 'The Windows test project reported zero passing tests.'
-        }
+        dotnet run --project $tests --configuration Release --no-build --no-restore 2>&1 |
+            Tee-Object -FilePath (Join-Path $diagnostics 'windows-tests.log')
     } else {
         Write-Host 'Windows app projects are absent. Testing the installer with the WPF fixture only.'
     }

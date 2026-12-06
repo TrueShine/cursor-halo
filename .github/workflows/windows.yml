@@ -7,7 +7,7 @@ on:
       - 'docs/WINDOWS.md'
       - '.github/workflows/windows.yml'
   push:
-    branches: [main]
+    branches: [main, 'windows-ci/**']
     tags: ['windows-v*']
     paths:
       - 'windows/**'
@@ -86,7 +86,7 @@ jobs:
               throw 'The Windows app checkout does not match app_sha.'
             }
           }
-          $allowFixture = $env:GITHUB_REF_TYPE -ne 'tag' -and !$env:APP_SHA
+          $allowFixture = $env:GITHUB_REF_TYPE -ne 'tag' -and !$env:APP_SHA -and $env:GITHUB_REF_NAME -notlike 'windows-ci/*'
           ./windows/packaging/Build-Packages.ps1 -SourceRoot $sourceRoot -Version $env:PACKAGE_VERSION `
             -OutputRoot (Join-Path $env:RUNNER_TEMP 'cursor-halo-windows') -AllowFixture:$allowFixture
 
