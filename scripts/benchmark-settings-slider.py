@@ -24,10 +24,13 @@ with TemporaryDirectory(prefix="cursor-halo-bench-") as directory:
     (temp / "AppDelegate.swift").write_text(delegate)
 
     model = root / "Packages/HaloSettingsUI/Sources/HaloSettingsUI/SettingsModel.swift"
+    model_source = model.read_text()
     binding = (
-        "sliderBinding(path)" if "func sliderBinding" in model.read_text()
+        "sliderBinding(path)" if "func sliderBinding" in model_source
         else r"binding((\CursorHaloSettings.effects).appending(path: path))"
     )
+    staged = "func applySliderEdits" in model_source
+    commit = "model.applySliderEdits()" if staged else "try flushBenchmarkStore(model.store)"
     store = root / "Packages/HaloSettings/Sources/HaloSettings/Storage/SettingsStore.swift"
     flush = "flushPendingChanges()" if "func flushPendingChanges" in store.read_text() else "save()"
     (temp / "BenchmarkSetup.swift").write_text(
@@ -37,9 +40,14 @@ import SwiftUI
 
 let benchmarkSuite = "CursorHalo.SliderBenchmark.\(UUID())"
 let benchmarkDefaults = UserDefaults(suiteName: benchmarkSuite)!
+let benchmarkStagesEdits = {str(staged).lower()}
 
 @MainActor func benchmarkBinding(_ model: SettingsModel, _ path: WritableKeyPath<EffectSettings, Double>) -> Binding<Double> {{
     model.{binding}
+}}
+
+@MainActor func applyBenchmarkEdits(_ model: SettingsModel) throws {{
+    {commit}
 }}
 
 func flushBenchmarkStore(_ store: SettingsStore) throws {{
@@ -50,7 +58,15 @@ func flushBenchmarkStore(_ store: SettingsStore) throws {{
     objects = []
     for module in ["HaloCore", "HaloEffects", "HaloSettings", "HaloSettingsUI"]:
         whole_module = products / f"{module}.o"
-        objects.extend([whole_module] if whole_module.exists() else sorted((products / f"{module}.build").glob("*.o")))
+        module_build = sorted((products / f"{module}.build").glob("*.o"))
+        if whole_module.exists():
+            objects.append(whole_module)
+        elif module_build:
+            objects.extend(module_build)
+        else:
+            # Swift Build uses a separate intermediates tree.
+            intermediates = root / ".build/out/Intermediates.noindex"
+            objects.extend(sorted(intermediates.glob(f"{module}.build/Release/{module}-t.build/Objects-normal/*/*.o")))
 
     binary = temp / "SliderBenchmark"
     subprocess.run(

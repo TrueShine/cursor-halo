@@ -6,11 +6,14 @@ let package = Package(
     name: "HaloSettingsUI",
     platforms: [.macOS(.v14)],
     products: [.library(name: "HaloSettingsUI", targets: ["HaloSettingsUI"])],
-    dependencies: [.package(path: "../HaloSettings")],
+    dependencies: [.package(path: "../HaloSettings"), .package(path: "../HaloEffects")],
     targets: [
         .target(
             name: "HaloSettingsUI",
-            dependencies: [.product(name: "HaloSettings", package: "HaloSettings")]
+            dependencies: [
+                .product(name: "HaloSettings", package: "HaloSettings"),
+                .product(name: "HaloEffects", package: "HaloEffects"),
+            ]
         ),
         .testTarget(
             name: "HaloSettingsUITests",

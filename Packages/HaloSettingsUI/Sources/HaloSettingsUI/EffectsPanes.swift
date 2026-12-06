@@ -6,7 +6,7 @@ struct EffectsPanes {
     let model: SettingsModel
 
     var highlight: some View {
-        Form {
+        pane(.highlight) {
             Section("하이라이트") {
                 Toggle("하이라이트 켜기", isOn: model.binding(\.effects.highlight.isEnabled))
                 Picker("모양", selection: model.binding(\.effects.highlight.shape)) {
@@ -36,11 +36,10 @@ struct EffectsPanes {
                 .disabled(!model.settings.effects.highlight.idleFade.isEnabled)
             }
         }
-        .formStyle(.grouped)
     }
 
     var clickRipple: some View {
-        Form {
+        pane(.clickRipple) {
             Section("클릭 물결") {
                 Toggle("클릭 물결 켜기", isOn: model.binding(\.effects.clickRipple.isEnabled))
                 Toggle("무지개 색", isOn: model.binding(\.effects.clickRipple.isRainbow))
@@ -61,11 +60,10 @@ struct EffectsPanes {
                     "투명도", \.clickRipple.opacity, ClickRippleSettings.opacityRange, step: 0.01, unit: .percent)
             }
         }
-        .formStyle(.grouped)
     }
 
     var spotlight: some View {
-        Form {
+        pane(.spotlight) {
             Section("스포트라이트") {
                 Toggle("스포트라이트 켜기", isOn: model.binding(\.effects.spotlight.isEnabled))
                 slider("밝은 영역 반경", \.spotlight.radius, SpotlightSettings.radiusRange, step: 1, unit: .points)
@@ -81,11 +79,10 @@ struct EffectsPanes {
                     unit: .seconds)
             }
         }
-        .formStyle(.grouped)
     }
 
     var trail: some View {
-        Form {
+        pane(.trail) {
             Section("트레일") {
                 Toggle("트레일 켜기", isOn: model.binding(\.effects.trail.isEnabled))
                 Picker("스타일", selection: model.binding(\.effects.trail.style)) {
@@ -119,7 +116,6 @@ struct EffectsPanes {
                     .disabled(model.settings.effects.trail.colorMode != .solid)
             }
         }
-        .formStyle(.grouped)
     }
 
     private func slider(
@@ -129,17 +125,24 @@ struct EffectsPanes {
         step: Double,
         unit: SliderUnit
     ) -> some View {
-        let value = model.sliderBinding(keyPath)
-        return LabeledContent(label) {
-            HStack {
-                Slider(value: value, in: range, step: step) { Text(label) }
-                    .labelsHidden()
-                    .accessibilityValue(unit.format(value.wrappedValue))
-                Text(unit.format(value.wrappedValue))
-                    .monospacedDigit()
-                    .frame(width: 82, alignment: .trailing)
-                    .accessibilityHidden(true)
-            }
+        EffectSlider(
+            label: label,
+            value: model.sliderBinding(keyPath),
+            range: range,
+            step: step,
+            format: unit.format
+        )
+    }
+
+    private func pane<Content: View>(
+        _ effect: PreviewEffect,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 0) {
+            EffectPreviewPanel(effect: effect, model: model)
+            Divider()
+            Form(content: content)
+                .formStyle(.grouped)
         }
     }
 

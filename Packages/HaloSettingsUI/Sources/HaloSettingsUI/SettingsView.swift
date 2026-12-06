@@ -3,8 +3,13 @@ import HaloSettings
 import SwiftUI
 
 struct SettingsView: View {
+    enum Tab {
+        case general, highlight, clickRipple, spotlight, trail, shortcuts, presets, about
+    }
+
     let model: SettingsModel
     let appVersion: String?
+    @State var selectedTab: Tab = .general
     @State private var confirmsReset = false
 
     var body: some View {
@@ -27,27 +32,34 @@ struct SettingsView: View {
                 }
                 .padding(12)
             }
-            TabView {
+            TabView(selection: $selectedTab) {
                 GeneralPane(model: model)
                     .tabItem { Label("일반", systemImage: "gearshape") }
+                    .tag(Tab.general)
                 effects.highlight
                     .disabled(model.isWriteProtected)
                     .tabItem { Label("하이라이트", systemImage: "circle.circle") }
+                    .tag(Tab.highlight)
                 effects.clickRipple
                     .disabled(model.isWriteProtected)
                     .tabItem { Label("클릭 물결", systemImage: "dot.radiowaves.left.and.right") }
+                    .tag(Tab.clickRipple)
                 effects.spotlight
                     .disabled(model.isWriteProtected)
                     .tabItem { Label("스포트라이트", systemImage: "flashlight.on.fill") }
+                    .tag(Tab.spotlight)
                 effects.trail
                     .disabled(model.isWriteProtected)
                     .tabItem { Label("트레일", systemImage: "sparkles") }
+                    .tag(Tab.trail)
                 ShortcutsPane(model: model)
                     .disabled(model.isWriteProtected)
                     .tabItem { Label("단축키", systemImage: "keyboard") }
+                    .tag(Tab.shortcuts)
                 PresetsPane(model: model)
                     .disabled(model.isWriteProtected)
                     .tabItem { Label("프리셋", systemImage: "square.stack") }
+                    .tag(Tab.presets)
                 Form {
                     Section("Cursor Halo") {
                         if let appVersion, !appVersion.isEmpty {
@@ -64,10 +76,12 @@ struct SettingsView: View {
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("정보", systemImage: "info.circle") }
+                .tag(Tab.about)
             }
             .padding(12)
         }
         .frame(minWidth: 700, minHeight: 460)
+        .background(Color(nsColor: .windowBackgroundColor))
         .alert("설정을 변경할 수 없습니다", isPresented: hasOperationError) {
             Button("확인", role: .cancel) {}
         } message: {

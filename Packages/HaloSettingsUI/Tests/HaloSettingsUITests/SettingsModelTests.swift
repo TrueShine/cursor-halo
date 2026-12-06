@@ -1,30 +1,270 @@
+import AppKit
 import Carbon.HIToolbox
 import Foundation
 import HaloSettings
 import Observation
+import os
+import SwiftUI
 import Testing
 
 @testable import HaloSettingsUI
 
 @MainActor
 struct SettingsModelTests {
-    @Test func sliderBindingPublishesEachTickAndPersistsLatestValueOnFlush() throws {
+    @Test func settingsWindowStagesContinuousSliderActionsAndCommitsOnce() throws {
         let fixture = try Fixture()
-        let diameter = fixture.model.sliderBinding(\.highlight.diameter)
-        let initial = fixture.reopenedStore().settings.effects.highlight.diameter
-        for value in [74.0, 83.0, 125.0] {
-            diameter.wrappedValue = value
-            #expect(diameter.wrappedValue == value)
-            #expect(fixture.store.settings.effects.highlight.diameter == value)
-        }
-        #expect(fixture.reopenedStore().settings.effects.highlight.diameter == initial)
+        let window = fixture.window(on: .highlight)
+        defer { window.close() }
+        let slider = try #require(window.contentView?.effectSliders.first { $0.accessibilityLabel() == "지름" })
+        let defaults = fixture.defaults
+        let deliveries = OSAllocatedUnfairLock(initialState: 0)
+        let observation = fixture.store.addObserver { _ in deliveries.withLock { $0 += 1 } }
 
-        diameter.wrappedValue = 800
-        #expect(diameter.wrappedValue == HighlightSettings.diameterRange.upperBound)
-        #expect(fixture.store.settings.effects.clickRipple == EffectPreset.recording.effects.clickRipple)
-        #expect(fixture.model.settings.isActivePresetModified)
+        let original = fixture.reopenedStore().settings
+        #expect(!fixture.model.hasSliderEdits)
+        let start = ContinuousClock.now
+        for value in 74...173 {
+            slider.doubleValue = Double(value) + 0.23
+            _ = slider.sendAction(slider.action, to: slider.target)
+            #expect(slider.doubleValue == Double(value))
+            #expect(fixture.model.previewEffects.highlight.diameter == Double(value))
+        }
+        let elapsed = start.duration(to: .now)
+        #expect(fixture.model.hasSliderEdits)
         try fixture.store.flushPendingChanges()
-        #expect(fixture.reopenedStore().settings == fixture.store.settings)
+        #expect(fixture.store.settings == original)
+        #expect(fixture.reopenedStore().settings == original)
+        #expect(deliveries.withLock { $0 } == 0)
+        #expect(defaults.writes.withLock { $0 } == 0)
+
+        fixture.model.applySliderEdits()
+        fixture.model.applySliderEdits()
+        let saved = fixture.reopenedStore().settings
+        #expect(saved.effects.highlight.diameter == 173)
+        #expect(saved.effects.clickRipple == original.effects.clickRipple)
+        #expect(saved.isActivePresetModified)
+        #expect(!fixture.model.hasSliderEdits)
+        #expect(deliveries.withLock { $0 } == 1)
+        #expect(defaults.writes.withLock { $0 } == 1)
+        print("100 native slider actions + preview reads: \(elapsed). Deliveries/writes: drag 0/0, apply 1/1.")
+        withExtendedLifetime(observation) {}
+    }
+
+    @Test func closingSettingsWindowDiscardsUnappliedChanges() throws {
+        let fixture = try Fixture()
+        let window = fixture.window(on: .spotlight)
+        let radius = try #require(window.contentView?.effectSliders.first { $0.accessibilityLabel() == "밝은 영역 반경" })
+        let original = fixture.store.settings
+        radius.doubleValue = 360
+        _ = radius.sendAction(radius.action, to: radius.target)
+        #expect(fixture.model.previewEffects.spotlight.radius == 360)
+        window.close()
+
+        #expect(!fixture.model.hasSliderEdits)
+        let reopened = fixture.window(on: .spotlight)
+        defer { reopened.close() }
+        #expect(reopened.contentView?.effectSliders.first?.doubleValue == original.effects.spotlight.radius)
+        #expect(fixture.reopenedStore().settings == original)
+        #expect(fixture.defaults.writes.withLock { $0 } == 0)
+    }
+
+    @Test func applyProtectsFutureSettingsWrittenAfterTheWindowOpened() throws {
+        let fixture = try Fixture()
+        let window = fixture.window(on: .highlight)
+        defer { window.close() }
+        let slider = try #require(window.contentView?.effectSliders.first { $0.accessibilityLabel() == "지름" })
+        slider.doubleValue = 155
+        _ = slider.sendAction(slider.action, to: slider.target)
+
+        let original = fixture.store.effectEditingSnapshot
+        let future = Data(#"{"schemaVersion":\#(SettingsSchema.currentVersion + 1),"settings":{"newField":"keep"}}"#.utf8)
+        fixture.defaults.set(future, forKey: SettingsStore.defaultStorageKey)
+        fixture.defaults.writes.withLock { $0 = 0 }
+        let deliveries = OSAllocatedUnfairLock(initialState: 0)
+        let observation = fixture.store.addObserver { _ in deliveries.withLock { $0 += 1 } }
+        let notifications = OSAllocatedUnfairLock(initialState: 0)
+        let token = fixture.center.addObserver(forName: .cursorHaloSettingsDidChange, object: nil, queue: nil) { _ in
+            notifications.withLock { $0 += 1 }
+        }
+        defer {
+            observation.cancel()
+            fixture.center.removeObserver(token)
+        }
+
+        fixture.model.applySliderEdits()
+        fixture.model.applySliderEdits()
+
+        #expect(fixture.defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
+        let backupKey = try #require(fixture.store.lastBackupKey)
+        #expect(fixture.defaults.data(forKey: backupKey) == future)
+        #expect(fixture.store.isWriteBlockedForFutureVersion)
+        #expect(fixture.model.isWriteProtected)
+        #expect(fixture.model.operationError?.contains("더 최신 버전") == true)
+        #expect(fixture.store.settings == original.settings)
+        #expect(fixture.store.effectEditingSnapshot.replacementRevision == original.replacementRevision)
+        #expect(fixture.model.previewEffects.highlight.diameter == 155)
+        #expect(fixture.model.hasSliderEdits)
+        #expect(fixture.defaults.writes.withLock { $0 } == 0)
+        #expect(deliveries.withLock { $0 } == 0)
+        #expect(notifications.withLock { $0 } == 0)
+    }
+
+    @Test func applyKeepsDraftAcrossTabsAndMergesOntoLatestIndependentSettings() throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let diameter = model.sliderBinding(\.highlight.diameter)
+        let radius = model.sliderBinding(\.spotlight.radius)
+        diameter.wrappedValue = 103
+        radius.wrappedValue = 420
+        #expect(model.sliderBinding(\.highlight.diameter).wrappedValue == 103)
+        model.binding(\.effects.trail.isEnabled).wrappedValue = true
+        try fixture.store.update {
+            $0.launchAtLogin = true
+            $0.effects.highlight.opacity = 0.66
+            $0.hotkeys[.toggleMaster] = nil
+        }
+        model.applySliderEdits()
+
+        let saved = fixture.reopenedStore().settings
+        #expect(saved.effects.highlight.diameter == 103)
+        #expect(saved.effects.highlight.opacity == 0.66)
+        #expect(saved.effects.spotlight.radius == 420)
+        #expect(saved.effects.trail.isEnabled)
+        #expect(saved.launchAtLogin)
+        #expect(saved.hotkeys[.toggleMaster] == nil)
+    }
+
+    @Test func replacementsAndNewerEditsTakePrecedenceOverStagedValues() throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let diameter = model.sliderBinding(\.highlight.diameter)
+        let radius = model.sliderBinding(\.spotlight.radius)
+        diameter.wrappedValue = 103
+        radius.wrappedValue = 420
+        try fixture.store.update { $0.effects.highlight.diameter = 64 }
+        model.applySliderEdits()
+        #expect(fixture.store.settings.effects.highlight.diameter == 64)
+        #expect(fixture.store.settings.effects.spotlight.radius == 420)
+
+        diameter.wrappedValue = 103
+        try fixture.store.applyPreset(.recording)
+        model.applySliderEdits()
+        #expect(fixture.store.settings.effects == EffectPreset.recording.effects)
+        #expect(!model.hasSliderEdits)
+
+        radius.wrappedValue = 420
+        model.resetToDefaults()
+        #expect(!model.hasSliderEdits)
+
+        diameter.wrappedValue = 103
+        var imported = CursorHaloSettings.default
+        imported.effects.trail.lineWidth = 38
+        try fixture.store.importJSONData(SettingsMigrator().encode(imported, prettyPrinted: false))
+        model.applySliderEdits()
+        #expect(fixture.reopenedStore().settings == imported)
+        #expect(!model.hasSliderEdits)
+    }
+
+    @Test func controlsKeepTheirRangeAndStepWithoutDrawingTickMarks() throws {
+        let fixture = try Fixture()
+        let panes: [(SettingsView.Tab, [(String, ClosedRange<Double>, Double)])] = [
+            (.highlight, [
+                ("지름", 20...200, 1), ("링 두께", 1...20, 1), ("투명도", 0...1, 0.01),
+                ("정지 후 대기", 0.5...60, 0.1), ("페이드 시간", 0.05...5, 0.05),
+            ]),
+            (.clickRipple, [
+                ("최대 지름", 20...400, 1), ("지속 시간", 0.1...3, 0.05), ("선 두께", 1...20, 1), ("투명도", 0...1, 0.01),
+            ]),
+            (.spotlight, [
+                ("밝은 영역 반경", 60...600, 1), ("어둡기", 0...0.95, 0.01),
+                ("가장자리 부드러움", 0...200, 1), ("페이드 시간", 0...2, 0.05),
+            ]),
+            (.trail, [
+                ("입자 크기", 1...32, 1), ("입자 발생량", 5...200, 1),
+                ("꼬리 길이 (페이드 시간)", 0.2...2, 0.05), ("시작 투명도", 0...1, 0.01),
+            ]),
+        ]
+        fixture.model.binding(\.effects.highlight.shape).wrappedValue = .ring
+        fixture.model.binding(\.effects.highlight.idleFade.isEnabled).wrappedValue = true
+        fixture.model.binding(\.effects.trail.style).wrappedValue = .sparkleParticles
+        for (tab, expected) in panes {
+            let window = fixture.window(on: tab)
+            defer { window.close() }
+            let sliders = try #require(window.contentView?.effectSliders)
+            #expect(sliders.count == expected.count)
+            for (label, range, step) in expected {
+                let slider = try #require(sliders.first { $0.accessibilityLabel() == label })
+                #expect(slider.minValue == range.lowerBound)
+                #expect(slider.maxValue == range.upperBound)
+                #expect(slider.numberOfTickMarks == 0)
+                slider.doubleValue = range.lowerBound
+                _ = slider.sendAction(slider.action, to: slider.target)
+                #expect(slider.accessibilityPerformIncrement())
+                #expect(abs(slider.doubleValue - (range.lowerBound + step)) < 1e-9)
+                #expect(slider.accessibilityPerformDecrement())
+                #expect(slider.doubleValue == range.lowerBound)
+            }
+        }
+        fixture.model.binding(\.effects.trail.style).wrappedValue = .line
+        let trail = fixture.window(on: .trail)
+        defer { trail.close() }
+        let line = try #require(trail.contentView?.effectSliders.first { $0.accessibilityLabel() == "선 굵기" })
+        #expect(line.minValue == 1 && line.maxValue == 40 && line.step == 1 && line.numberOfTickMarks == 0)
+    }
+
+    @Test func minimumSizeSettingsRendersAllEffectTabsOffscreen() throws {
+        let fixture = try Fixture()
+        fixture.model.binding(\.effects.highlight.shape).wrappedValue = .ring
+        fixture.model.binding(\.effects.highlight.idleFade.isEnabled).wrappedValue = true
+        let tabs: [(SettingsView.Tab, String)] = [
+            (.highlight, "highlight"), (.clickRipple, "ripple"), (.spotlight, "spotlight"), (.trail, "trail"),
+        ]
+        for (tab, filename) in tabs {
+            let window = fixture.window(on: tab)
+            defer { window.close() }
+            let content = try #require(window.contentView)
+            #expect(content.bounds.size == window.contentMinSize)
+            #expect(!fixture.model.hasSliderEdits)
+            let slider = try #require(content.effectSliders.first)
+            slider.doubleValue = slider.minValue + (slider.maxValue - slider.minValue) * 0.65
+            _ = slider.sendAction(slider.action, to: slider.target)
+            content.layoutSubtreeIfNeeded()
+            #expect(fixture.model.hasSliderEdits)
+
+            let snapshot = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: snapshot)
+            let png = try #require(snapshot.representation(using: .png, properties: [:]))
+            if let directory = ProcessInfo.processInfo.environment["CURSOR_HALO_PREVIEW_EVIDENCE"] {
+                let folder = URL(fileURLWithPath: directory, isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try png.write(to: folder.appendingPathComponent("\(filename).png"))
+            }
+        }
+    }
+
+    @Test func previewCanvasRendersEachStagedEffectWithoutSaving() throws {
+        let fixture = try Fixture()
+        let scenarios: [(PreviewEffect, WritableKeyPath<EffectSettings, Double>, ClosedRange<Int>)] = [
+            (.highlight, \.highlight.diameter, 20...120),
+            (.clickRipple, \.clickRipple.maxDiameter, 20...120),
+            (.spotlight, \.spotlight.radius, 60...160),
+            (.trail, \.trail.lineWidth, 1...40),
+        ]
+        for (effect, keyPath, range) in scenarios {
+            let binding = fixture.model.sliderBinding(keyPath)
+            let start = ContinuousClock.now
+            let frames = try [range.lowerBound, range.upperBound].map { value in
+                binding.wrappedValue = Double(value)
+                let sample = EffectPreview(effect: effect, settings: fixture.model.previewEffects)
+                let frame = try #require(ImageRenderer(content: sample.scene().frame(width: 638, height: 96)).cgImage)
+                #expect(frame.width == 638 && frame.height == 96)
+                return try #require(frame.dataProvider?.data) as Data
+            }
+            #expect(frames[0] != frames[1])
+            print("Preview \(effect) offscreen render, two frames: \(start.duration(to: .now)).")
+        }
+        #expect(fixture.store.settings == .default)
+        #expect(fixture.defaults.writes.withLock { $0 } == 0)
     }
 
     @Test func settingsChangedOutsideWindowRefreshItsBindings() async throws {
@@ -293,27 +533,53 @@ struct SettingsModelTests {
 @MainActor
 private final class Fixture {
     private let suite = "HaloSettingsUITests.\(UUID())"
-    private let defaults: UserDefaults
+    let defaults: CountingDefaults
+    let center = NotificationCenter()
     let store: SettingsStore
     let backend: TestHotkeyBackend
     let hotkeys: HotkeyManager
-    let model: SettingsModel
+    let controller: SettingsWindowController
+    var model: SettingsModel { controller.model }
 
     init(storedSettings: Data? = nil) throws {
-        defaults = try #require(UserDefaults(suiteName: suite))
+        defaults = try #require(CountingDefaults(suiteName: suite))
         if let storedSettings { defaults.set(storedSettings, forKey: SettingsStore.defaultStorageKey) }
-        store = SettingsStore(userDefaults: defaults)
+        store = SettingsStore(userDefaults: defaults, notificationCenter: center)
         backend = TestHotkeyBackend()
         hotkeys = HotkeyManager(backend: backend)
-        model = SettingsModel(store: store, hotkeys: hotkeys)
+        controller = SettingsWindowController(store: store, hotkeys: hotkeys)
     }
 
     func reopenedStore() -> SettingsStore {
         SettingsStore(userDefaults: defaults)
     }
 
+    func window(on tab: SettingsView.Tab) -> NSWindow {
+        _ = NSApplication.shared
+        let window = controller.makeWindow(selectedTab: tab)
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window
+    }
+
     deinit {
         UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
+}
+
+private final class CountingDefaults: UserDefaults, @unchecked Sendable {
+    let writes = OSAllocatedUnfairLock(initialState: 0)
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        if defaultName == SettingsStore.defaultStorageKey { writes.withLock { $0 += 1 } }
+        super.set(value, forKey: defaultName)
+    }
+}
+
+private extension NSView {
+    var effectSliders: [TicklessEffectSlider] {
+        if let slider = self as? TicklessEffectSlider { return [slider] }
+        return subviews.flatMap(\.effectSliders)
     }
 }
 
