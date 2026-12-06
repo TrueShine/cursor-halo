@@ -40,6 +40,6 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        model.discardSliderEdits()
+        model.discardEffectEdits()
     }
 }

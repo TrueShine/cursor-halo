@@ -70,6 +70,55 @@ final class RendererTests: XCTestCase {
         XCTAssertTrue(surface.sublayers?.isEmpty ?? true)
     }
 
+    @MainActor func testRippleRadiusAndFadeTimelineForBothButtonsAndDirections() async throws {
+        let host = makeHost()
+        let effect = ClickRippleEffect(settings: .init(maximumDiameter: 108, duration: 0.75, lineWidth: 8, opacity: 0.6))
+        effect.attach(to: host)
+        let surface = try XCTUnwrap(host.sublayers?.first)
+
+        for (reversed, button, startRadius, endRadius) in [
+            (false, CursorButton.left, 9.0, 50.0), (false, .right, 50.0, 9.0),
+            (true, .left, 50.0, 9.0), (true, .right, 9.0, 50.0),
+        ] {
+            effect.settings.reversesDirections = reversed
+            effect.handleClick(button: button, point: CGPoint(x: 42, y: 50))
+            let ring = try XCTUnwrap(surface.sublayers?.last as? CAShapeLayer)
+            let radius = try XCTUnwrap(ring.path).boundingBoxOfPath.width / 2
+            XCTAssertEqual(radius, 50)
+            XCTAssertEqual(ring.lineWidth, 8)
+            XCTAssertEqual(ring.opacity, 0)
+            let timeline = try XCTUnwrap(ring.animation(forKey: "lifetime") as? CAAnimationGroup)
+            let animations = try XCTUnwrap(timeline.animations as? [CABasicAnimation])
+            let scale = try XCTUnwrap(animations.first { $0.keyPath == "transform.scale" })
+            let fade = try XCTUnwrap(animations.first { $0.keyPath == "opacity" })
+            XCTAssertEqual(timeline.duration, 0.75)
+            XCTAssertEqual(scale.duration, timeline.duration)
+            XCTAssertEqual(fade.duration, timeline.duration)
+            XCTAssertNil(fade.timingFunction)
+            XCTAssertNil(timeline.timingFunction)
+
+            let scaleFrom = try XCTUnwrap(scale.fromValue as? Double)
+            let scaleTo = try XCTUnwrap(scale.toValue as? Double)
+            let fadeFrom = try XCTUnwrap(fade.fromValue as? Double)
+            let fadeTo = try XCTUnwrap(fade.toValue as? Double)
+            let timing = try XCTUnwrap(scale.timingFunction)
+            var first = [Float](repeating: 0, count: 2)
+            var second = first
+            timing.getControlPoint(at: 1, values: &first)
+            timing.getControlPoint(at: 2, values: &second)
+            // Sample the scale animation at the midpoint of its cubic Bézier curve.
+            let timeFraction = 0.125 + 0.375 * Double(first[0] + second[0])
+            let scaleFraction = 0.125 + 0.375 * Double(first[1] + second[1])
+            XCTAssertEqual(timeFraction * timeline.duration, 0.256875, accuracy: 0.00001)
+            XCTAssertEqual(radius * scaleFrom, startRadius, accuracy: 0.00001)
+            XCTAssertEqual(radius * (scaleFrom + (scaleTo - scaleFrom) * scaleFraction), 29.5, accuracy: 0.00001)
+            XCTAssertEqual(radius * scaleTo, endRadius, accuracy: 0.00001)
+            XCTAssertEqual(fadeFrom, 0.6, accuracy: 0.00001)
+            XCTAssertEqual(fadeFrom + (fadeTo - fadeFrom) * timeFraction, 0.3945, accuracy: 0.00001)
+            XCTAssertEqual(fadeTo, 0)
+        }
+    }
+
     @MainActor func testSpotlightUsesCutoutAndCachesItsGradientDuringMotion() async throws {
         let host = makeHost()
         let effect = SpotlightEffect(settings: .init(radius: 40, edgeSoftness: 0, fadeDuration: 0))

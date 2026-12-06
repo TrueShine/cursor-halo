@@ -36,11 +36,12 @@ public struct ClickRippleSettings: Codable, Equatable, Sendable {
     public var lineWidth: Double
     public var opacity: Double
     public var rainbow: Bool
+    public var reversesDirections: Bool
 
     public init(
         leftColorHex: String = "#0A84FF", rightColorHex: String = "#FF9F0A",
         maximumDiameter: Double = 120, duration: TimeInterval = 0.5,
-        lineWidth: Double = 4, opacity: Double = 0.8, rainbow: Bool = false
+        lineWidth: Double = 4, opacity: Double = 0.8, rainbow: Bool = false, reversesDirections: Bool = false
     ) {
         self.leftColorHex = leftColorHex
         self.rightColorHex = rightColorHex
@@ -49,6 +50,25 @@ public struct ClickRippleSettings: Codable, Equatable, Sendable {
         self.lineWidth = lineWidth
         self.opacity = opacity
         self.rainbow = rainbow
+        self.reversesDirections = reversesDirections
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case leftColorHex, rightColorHex, maximumDiameter, duration, lineWidth, opacity, rainbow, reversesDirections
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            leftColorHex: try container.decode(String.self, forKey: .leftColorHex),
+            rightColorHex: try container.decode(String.self, forKey: .rightColorHex),
+            maximumDiameter: try container.decode(Double.self, forKey: .maximumDiameter),
+            duration: try container.decode(TimeInterval.self, forKey: .duration),
+            lineWidth: try container.decode(Double.self, forKey: .lineWidth),
+            opacity: try container.decode(Double.self, forKey: .opacity),
+            rainbow: try container.decode(Bool.self, forKey: .rainbow),
+            reversesDirections: try container.decodeIfPresent(Bool.self, forKey: .reversesDirections) ?? false
+        )
     }
 }
 

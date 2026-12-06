@@ -18,7 +18,7 @@ public extension HaloEffects.ClickRippleSettings {
     init(_ s: HaloSettings.ClickRippleSettings) {
         self.init(leftColorHex: s.leftClickColor.hexString, rightColorHex: s.rightClickColor.hexString,
                   maximumDiameter: s.maxDiameter, duration: s.durationSeconds, lineWidth: s.lineWidth,
-                  opacity: s.opacity, rainbow: s.isRainbow)
+                  opacity: s.opacity, rainbow: s.isRainbow, reversesDirections: s.reversesDirections)
     }
 }
 

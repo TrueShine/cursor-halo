@@ -85,7 +85,7 @@ final class DisplayTargetTests: XCTestCase {
 }
 
 @MainActor
-private final class FakeBackend: HotkeyBackend {
+final class FakeBackend: HotkeyBackend {
     var blocked: Set<UInt32> = []    // 다른 앱이 점유한 keyCode
     var registerCalls = 0
     private var next: UInt64 = 0

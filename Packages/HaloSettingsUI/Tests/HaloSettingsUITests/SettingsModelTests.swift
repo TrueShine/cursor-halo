@@ -21,7 +21,7 @@ struct SettingsModelTests {
         let observation = fixture.store.addObserver { _ in deliveries.withLock { $0 += 1 } }
 
         let original = fixture.reopenedStore().settings
-        #expect(!fixture.model.hasSliderEdits)
+        #expect(!fixture.model.hasEffectEdits)
         let start = ContinuousClock.now
         for value in 74...173 {
             slider.doubleValue = Double(value) + 0.23
@@ -30,20 +30,20 @@ struct SettingsModelTests {
             #expect(fixture.model.previewEffects.highlight.diameter == Double(value))
         }
         let elapsed = start.duration(to: .now)
-        #expect(fixture.model.hasSliderEdits)
+        #expect(fixture.model.hasEffectEdits)
         try fixture.store.flushPendingChanges()
         #expect(fixture.store.settings == original)
         #expect(fixture.reopenedStore().settings == original)
         #expect(deliveries.withLock { $0 } == 0)
         #expect(defaults.writes.withLock { $0 } == 0)
 
-        fixture.model.applySliderEdits()
-        fixture.model.applySliderEdits()
+        fixture.model.applyEffectEdits()
+        fixture.model.applyEffectEdits()
         let saved = fixture.reopenedStore().settings
         #expect(saved.effects.highlight.diameter == 173)
         #expect(saved.effects.clickRipple == original.effects.clickRipple)
         #expect(saved.isActivePresetModified)
-        #expect(!fixture.model.hasSliderEdits)
+        #expect(!fixture.model.hasEffectEdits)
         #expect(deliveries.withLock { $0 } == 1)
         #expect(defaults.writes.withLock { $0 } == 1)
         print("100 native slider actions + preview reads: \(elapsed). Deliveries/writes: drag 0/0, apply 1/1.")
@@ -60,7 +60,7 @@ struct SettingsModelTests {
         #expect(fixture.model.previewEffects.spotlight.radius == 360)
         window.close()
 
-        #expect(!fixture.model.hasSliderEdits)
+        #expect(!fixture.model.hasEffectEdits)
         let reopened = fixture.window(on: .spotlight)
         defer { reopened.close() }
         #expect(reopened.contentView?.effectSliders.first?.doubleValue == original.effects.spotlight.radius)
@@ -75,6 +75,7 @@ struct SettingsModelTests {
         let slider = try #require(window.contentView?.effectSliders.first { $0.accessibilityLabel() == "지름" })
         slider.doubleValue = 155
         _ = slider.sendAction(slider.action, to: slider.target)
+        fixture.model.clickDirectionBinding.wrappedValue = true
 
         let original = fixture.store.effectEditingSnapshot
         let future = Data(#"{"schemaVersion":\#(SettingsSchema.currentVersion + 1),"settings":{"newField":"keep"}}"#.utf8)
@@ -91,8 +92,8 @@ struct SettingsModelTests {
             fixture.center.removeObserver(token)
         }
 
-        fixture.model.applySliderEdits()
-        fixture.model.applySliderEdits()
+        fixture.model.applyEffectEdits()
+        fixture.model.applyEffectEdits()
 
         #expect(fixture.defaults.data(forKey: SettingsStore.defaultStorageKey) == future)
         let backupKey = try #require(fixture.store.lastBackupKey)
@@ -103,10 +104,35 @@ struct SettingsModelTests {
         #expect(fixture.store.settings == original.settings)
         #expect(fixture.store.effectEditingSnapshot.replacementRevision == original.replacementRevision)
         #expect(fixture.model.previewEffects.highlight.diameter == 155)
-        #expect(fixture.model.hasSliderEdits)
+        #expect(fixture.model.previewEffects.clickRipple.reversesDirections)
+        #expect(fixture.model.hasEffectEdits)
         #expect(fixture.defaults.writes.withLock { $0 } == 0)
         #expect(deliveries.withLock { $0 } == 0)
         #expect(notifications.withLock { $0 } == 0)
+    }
+
+    @Test func clickDirectionDraftClearsOnRevertDiscardAndPresetReplacement() throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let direction = model.clickDirectionBinding
+
+        direction.wrappedValue = true
+        #expect(model.hasEffectEdits)
+        direction.wrappedValue = false
+        #expect(!model.hasEffectEdits)
+
+        direction.wrappedValue = true
+        model.discardEffectEdits()
+        #expect(!direction.wrappedValue)
+        #expect(!model.hasEffectEdits)
+        #expect(fixture.defaults.writes.withLock { $0 } == 0)
+
+        direction.wrappedValue = true
+        try fixture.store.applyPreset(.presentation)
+        model.applyEffectEdits()
+        #expect(!model.hasEffectEdits)
+        #expect(!fixture.reopenedStore().settings.effects.clickRipple.reversesDirections)
+        #expect(fixture.defaults.writes.withLock { $0 } == 1)
     }
 
     @Test func applyKeepsDraftAcrossTabsAndMergesOntoLatestIndependentSettings() throws {
@@ -123,7 +149,7 @@ struct SettingsModelTests {
             $0.effects.highlight.opacity = 0.66
             $0.hotkeys[.toggleMaster] = nil
         }
-        model.applySliderEdits()
+        model.applyEffectEdits()
 
         let saved = fixture.reopenedStore().settings
         #expect(saved.effects.highlight.diameter == 103)
@@ -142,27 +168,27 @@ struct SettingsModelTests {
         diameter.wrappedValue = 103
         radius.wrappedValue = 420
         try fixture.store.update { $0.effects.highlight.diameter = 64 }
-        model.applySliderEdits()
+        model.applyEffectEdits()
         #expect(fixture.store.settings.effects.highlight.diameter == 64)
         #expect(fixture.store.settings.effects.spotlight.radius == 420)
 
         diameter.wrappedValue = 103
         try fixture.store.applyPreset(.recording)
-        model.applySliderEdits()
+        model.applyEffectEdits()
         #expect(fixture.store.settings.effects == EffectPreset.recording.effects)
-        #expect(!model.hasSliderEdits)
+        #expect(!model.hasEffectEdits)
 
         radius.wrappedValue = 420
         model.resetToDefaults()
-        #expect(!model.hasSliderEdits)
+        #expect(!model.hasEffectEdits)
 
         diameter.wrappedValue = 103
         var imported = CursorHaloSettings.default
         imported.effects.trail.lineWidth = 38
         try fixture.store.importJSONData(SettingsMigrator().encode(imported, prettyPrinted: false))
-        model.applySliderEdits()
+        model.applyEffectEdits()
         #expect(fixture.reopenedStore().settings == imported)
-        #expect(!model.hasSliderEdits)
+        #expect(!model.hasEffectEdits)
     }
 
     @Test func controlsKeepTheirRangeAndStepWithoutDrawingTickMarks() throws {
@@ -224,12 +250,12 @@ struct SettingsModelTests {
             defer { window.close() }
             let content = try #require(window.contentView)
             #expect(content.bounds.size == window.contentMinSize)
-            #expect(!fixture.model.hasSliderEdits)
+            #expect(!fixture.model.hasEffectEdits)
             let slider = try #require(content.effectSliders.first)
             slider.doubleValue = slider.minValue + (slider.maxValue - slider.minValue) * 0.65
             _ = slider.sendAction(slider.action, to: slider.target)
             content.layoutSubtreeIfNeeded()
-            #expect(fixture.model.hasSliderEdits)
+            #expect(fixture.model.hasEffectEdits)
 
             let snapshot = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
             content.cacheDisplay(in: content.bounds, to: snapshot)

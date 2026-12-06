@@ -207,15 +207,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 전역 모니터 이벤트는 window 가 nil 이라 locationInWindow 가 곧 전역 AppKit 좌표다.
     func handle(_ event: NSEvent?) {
         guard let effects else { return }
-        let global = event.map { e in e.window.map { $0.convertPoint(toScreen: e.locationInWindow) } ?? e.locationInWindow }
-            ?? NSEvent.mouseLocation
-        let button: CursorButton?
-        switch event?.type {
-        case .leftMouseDown?: button = .left
-        case .rightMouseDown?: button = .right
-        case nil:
+        let input = event.map(OverlayMouseEvent.init)
+        let global = input?.globalLocation ?? NSEvent.mouseLocation
+        let button = input?.clickButton
+        switch button {
+        case .some: break
+        case nil where event == nil:
             effects.clearLineCursor(at: ProcessInfo.processInfo.systemUptime)
-            button = nil
         default:
             if let event { effects.recordLineMovement(to: global, time: event.timestamp) }
             let nextFrame = lastMoveAt + frameInterval

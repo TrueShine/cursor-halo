@@ -61,9 +61,17 @@ final class GeometryAndSettingsTests: XCTestCase {
     func testConfigurationRoundTripsWithCustomHexAndStyles() throws {
         try checkRoundTrip(HighlightSettings(shape: .ring, colorHex: "#10AAF096", idleFadeDelay: 3))
         try checkRoundTrip(HighlightSettings())
-        try checkRoundTrip(ClickRippleSettings(rightColorHex: "#CC6A00", duration: 0.85))
+        try checkRoundTrip(ClickRippleSettings(rightColorHex: "#CC6A00", duration: 0.85, reversesDirections: true))
         try checkRoundTrip(SpotlightSettings(radius: 250, edgeSoftness: 0, colorHex: "#442255"))
         try checkRoundTrip(TrailSettings(style: .sparkles, colorHex: "#123456", rainbow: true, lifetime: 1.25))
+    }
+
+    func testLegacyRippleRendererSettingsKeepTheirValuesAndDefaultDirection() throws {
+        let legacy = Data(##"{"leftColorHex":"#123456","rightColorHex":"#654321","maximumDiameter":150,"duration":0.75,"lineWidth":3,"opacity":0.4,"rainbow":true}"##.utf8)
+        let decoded = try JSONDecoder().decode(ClickRippleSettings.self, from: legacy)
+        XCTAssertEqual(decoded, .init(leftColorHex: "#123456", rightColorHex: "#654321", maximumDiameter: 150,
+                                      duration: 0.75, lineWidth: 3, opacity: 0.4, rainbow: true))
+        XCTAssertFalse(decoded.reversesDirections)
     }
 
     private func checkRoundTrip<T: Codable & Equatable>(_ value: T, file: StaticString = #filePath, line: UInt = #line) throws {

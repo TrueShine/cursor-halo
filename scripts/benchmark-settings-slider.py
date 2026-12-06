@@ -29,8 +29,9 @@ with TemporaryDirectory(prefix="cursor-halo-bench-") as directory:
         "sliderBinding(path)" if "func sliderBinding" in model_source
         else r"binding((\CursorHaloSettings.effects).appending(path: path))"
     )
-    staged = "func applySliderEdits" in model_source
-    commit = "model.applySliderEdits()" if staged else "try flushBenchmarkStore(model.store)"
+    apply_method = next((name for name in ("applyEffectEdits", "applySliderEdits") if f"func {name}" in model_source), None)
+    staged = apply_method is not None
+    commit = f"model.{apply_method}()" if staged else "try flushBenchmarkStore(model.store)"
     store = root / "Packages/HaloSettings/Sources/HaloSettings/Storage/SettingsStore.swift"
     flush = "flushPendingChanges()" if "func flushPendingChanges" in store.read_text() else "save()"
     (temp / "BenchmarkSetup.swift").write_text(

@@ -1,5 +1,7 @@
 import HaloSettings
 import SwiftUI
+import class HaloEffects.ClickRippleEffect
+import enum HaloEffects.CursorButton
 import struct HaloEffects.TrailPalette
 import struct HaloEffects.TrailSettings
 
@@ -26,11 +28,11 @@ struct EffectPreviewPanel: View {
                     Button("샘플 재생", systemImage: "play") { startedAt = .now }
                         .labelStyle(.titleAndIcon)
                 }
-                Button("적용", action: model.applySliderEdits)
+                Button("적용", action: model.applyEffectEdits)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!model.hasSliderEdits)
-                    .help("모든 효과 탭에서 조절한 슬라이더 값을 저장합니다.")
-                    .accessibilityHint("모든 효과 탭에서 조절한 슬라이더 값을 저장합니다.")
+                    .disabled(!model.hasEffectEdits)
+                    .help("미리보기에서 조절한 효과 설정을 실제 효과에 적용하고 저장합니다.")
+                    .accessibilityHint("미리보기에서 조절한 효과 설정을 실제 효과에 적용하고 저장합니다.")
             }
             Group {
                 if let startedAt, !reduceMotion {
@@ -144,16 +146,36 @@ struct EffectPreview {
         }
     }
 
+    struct RippleFrame {
+        let button: CursorButton
+        let location: Double
+        let progress: Double
+        let scale: Double
+        let opacity: Double
+    }
+
+    func rippleFrames(at elapsed: Double?) -> [RippleFrame] {
+        let ripple = settings.clickRipple
+        let clicks: [(button: CursorButton, location: Double)] = [(.left, 0.24), (.right, 0.76)]
+        return clicks.compactMap { button, location in
+            let age = elapsed.map { $0 - location } ?? 0.62 * ripple.durationSeconds
+            guard age >= 0, age < ripple.durationSeconds,
+                  let direction = ClickRippleEffect.Direction(button: button, reversed: ripple.reversesDirections)
+            else { return nil }
+            let progress = age / ripple.durationSeconds
+            let (start, end) = direction.scales
+            return RippleFrame(button: button, location: location, progress: progress,
+                               scale: start + (end - start) * progress, opacity: ripple.opacity * (1 - progress))
+        }
+    }
+
     private func drawRipples(in context: GraphicsContext, size: CGSize, elapsed: Double?) {
         let ripple = settings.clickRipple
-        for (location, color) in [(0.24, ripple.leftClickColor), (0.76, ripple.rightClickColor)] {
-            let age = elapsed.map { $0 - location } ?? 0.62 * ripple.durationSeconds
-            guard age >= 0, age < ripple.durationSeconds else { continue }
-            let progress = age / ripple.durationSeconds
-            let shape = circle(at: position(at: location, in: size),
-                               diameter: ripple.maxDiameter * (0.1 + 0.9 * progress) * 0.24)
-            let tint = ripple.isRainbow ? Color(hue: progress, saturation: 0.85, brightness: 1) : color.swiftUIColor
-            context.stroke(shape, with: .color(tint.opacity(ripple.opacity * (1 - progress))),
+        for frame in rippleFrames(at: elapsed) {
+            let color = frame.button == .left ? ripple.leftClickColor : ripple.rightClickColor
+            let shape = circle(at: position(at: frame.location, in: size), diameter: ripple.maxDiameter * frame.scale * 0.24)
+            let tint = ripple.isRainbow ? Color(hue: frame.progress, saturation: 0.85, brightness: 1) : color.swiftUIColor
+            context.stroke(shape, with: .color(tint.opacity(frame.opacity)),
                            lineWidth: max(0.6, ripple.lineWidth * 0.38))
         }
     }
