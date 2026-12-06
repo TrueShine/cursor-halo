@@ -249,6 +249,17 @@ final class RendererTests: XCTestCase {
         XCTAssertNil(first.animation(forKey: "lifetime"))
     }
 
+    @MainActor func testShortLivedTrailStillConnectsSamplesAtHighInputRates() async throws {
+        let host = makeHost()
+        let effect = TrailEffect(settings: .init(lifetime: 0.01), enabled: true)
+        effect.attach(to: host)
+        effect.update(point: CGPoint(x: 20, y: 20), time: 0)
+        effect.update(point: CGPoint(x: 30, y: 20), time: 1.0 / 120)
+        let mark = try XCTUnwrap(host.sublayers?.first?.sublayers?.first)
+        XCTAssertEqual(mark.position, CGPoint(x: 25, y: 20))
+        XCTAssertEqual(mark.animation(forKey: "lifetime")?.duration, 0.01)
+    }
+
     @MainActor func testSpotlightCoversFractionalTileSeamsAtBothScales() async throws {
         for scale: CGFloat in [1, 2] {
             let host = makeHost()

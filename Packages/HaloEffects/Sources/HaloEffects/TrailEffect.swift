@@ -109,8 +109,10 @@ import QuartzCore
 
     private func applyStyle() {
         let rate = clamped(settings.particlesPerSecond, to: 1...120, fallback: 60)
-        interval = settings.style == .line ? 1 / 60 : 1 / rate
         lifetime = clamped(settings.lifetime, to: 0.01...2, fallback: 0.6)
+        // Keep samples close enough to connect when a line lives for less than one frame.
+        let lineRate: Double = lifetime <= 1 / 60 ? 120 : 60
+        interval = 1 / (settings.style == .line ? lineRate : rate)
         width = clamped(settings.lineWidth, to: 0.1...100, fallback: 8)
         let newSize = clamped(settings.particleSize, to: 0.1...100, fallback: 6)
         if newSize != size || sparklePath == nil {
