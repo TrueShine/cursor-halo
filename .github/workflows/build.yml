@@ -1,12 +1,120 @@
 name: build
+
 on:
   pull_request:
   push:
     branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build:
-    runs-on: macos-latest
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.find.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
-      - run: swift build -c release
-      - run: swift test
+      - name: Discover root and Packages/* Swift packages
+        id: find
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          packages = [{"name": "root", "path": "."}]
+          packages_dir = pathlib.Path("Packages")
+          if packages_dir.is_dir():
+              for entry in sorted(packages_dir.iterdir(), key=lambda p: p.name):
+                  if entry.is_dir() and (entry / "Package.swift").is_file():
+                      packages.append({"name": entry.name, "path": entry.as_posix()})
+
+          encoded = json.dumps(packages)
+          print("Discovered packages:", encoded)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"packages={encoded}\n")
+          PY
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: discover
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.discover.outputs.packages) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Build (release)
+        working-directory: ${{ matrix.path }}
+        run: swift build -c release
+
+      - name: Test
+        working-directory: ${{ matrix.path }}
+        shell: bash
+        env:
+          PKG_NAME: ${{ matrix.name }}
+        run: |
+          set -o pipefail
+          LOG_FILE="${RUNNER_TEMP}/swift-test-${PKG_NAME}.log"
+          swift test 2>&1 | tee "$LOG_FILE"
+
+      - name: Report skipped tests
+        if: always()
+        shell: bash
+        env:
+          PKG_NAME: ${{ matrix.name }}
+          LOG_FILE: ${{ runner.temp }}/swift-test-${{ matrix.name }}.log
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          pkg = os.environ["PKG_NAME"]
+          log_path = pathlib.Path(os.environ["LOG_FILE"])
+          if not log_path.is_file():
+              print(f"No test log found for {pkg}.")
+              raise SystemExit(0)
+
+          lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+          patterns = [
+              re.compile(r"Test Case '.*' skipped \("),
+              re.compile(r": Test skipped - "),
+              re.compile(r"Executed \d+ tests?, with [1-9]\d* tests? skipped"),
+              re.compile(r"^\s*⊘\s+Test\b"),
+              re.compile(r'Test ".*" skipped\b'),
+              re.compile(r"\([1-9]\d* skipped\)"),
+          ]
+          skipped = [line.strip() for line in lines if any(p.search(line) for p in patterns)]
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if skipped:
+              print(f"=== Skipped tests ({pkg}) ===")
+              for line in skipped:
+                  print(f"  {line}")
+              notice = " | ".join(skipped[:5])
+              if len(skipped) > 5:
+                  notice += f" (+{len(skipped) - 5} more)"
+              print(f"::notice title=Skipped tests ({pkg})::{notice}")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write(f"### Skipped tests ({pkg})\n\n")
+                      for line in skipped:
+                          fh.write(f"- `{line}`\n")
+                      fh.write("\n")
+          else:
+              print(f"No skipped tests detected for {pkg}.")
+          PY
