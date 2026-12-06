@@ -37,6 +37,30 @@ final class TrailPointBufferTests: XCTestCase {
         }
     }
 
+    func testDelayedEndpointKeepsRecentObservationsAndRestartDropsStaleOnes() throws {
+        let start = CGPoint(x: 100, y: 120)
+        let between = CGPoint(x: 105, y: 113)
+        let end = CGPoint(x: 110, y: 120)
+        var buffer = TrailPointBuffer()
+        for (time, point) in [(0.0, start), (0.004, between), (0.006, end)] {
+            _ = buffer.record(point: point, time: time, interval: 1 / 60, lifetime: 0.6, sampleFastMotion: true)
+        }
+        let deadline = try XCTUnwrap(buffer.lineEndpointDeadline(interval: 1 / 60, lifetime: 0.6))
+        XCTAssertEqual(deadline, 0.014, accuracy: 1e-9)
+        let terminal = try XCTUnwrap(buffer.finishLine(at: 0.030, interval: 1 / 60, lifetime: 0.6))
+        XCTAssertEqual(terminal.time, 0.006, accuracy: 1e-9)
+        XCTAssertEqual(terminal.mark, .init(start: start, end: end, intermediate: [between]))
+        XCTAssertNil(buffer.lineEndpointDeadline(interval: 1 / 60, lifetime: 0.6))
+
+        // Simulate a stalled renderer receiving a new event before it can flush the old endpoint.
+        let unrendered = CGPoint(x: 117, y: 108)
+        XCTAssertNil(buffer.record(point: unrendered, time: 0.034, interval: 1 / 60, lifetime: 0.6,
+                                   sampleFastMotion: true))
+        let resumed = CGPoint(x: 160, y: 120)
+        XCTAssertEqual(buffer.record(point: resumed, time: 0.500, interval: 1 / 60, lifetime: 0.6,
+                                     sampleFastMotion: true), .init(start: end, end: resumed))
+    }
+
     func testFastLineSamplingKeepsNormalRateForSlowMotionAndCapsFastMotion() {
         for inputRate in [60.0, 90, 120, 125, 250, 500, 1_000] {
             var slow = TrailPointBuffer()

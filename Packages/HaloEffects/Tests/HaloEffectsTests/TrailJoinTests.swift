@@ -112,6 +112,57 @@ final class TrailJoinTests: XCTestCase {
         }
     }
 
+    @MainActor func testClosedExcursionIsNotReplayedAfterPause() async throws {
+        let host = CALayer()
+        host.bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+        host.speed = 0
+        let effect = TrailEffect(enabled: true)
+        effect.attach(to: host)
+        let anchor = CGPoint(x: 100, y: 120)
+        let outside = CGPoint(x: 102.5, y: 114)
+        let end = CGPoint(x: 160, y: 120)
+        for (time, point) in [(0.0, CGPoint(x: 66, y: 120)), (0.016, anchor), (0.020, CGPoint(x: 100, y: 113)),
+                              (0.024, CGPoint(x: 105, y: 115)), (0.028, anchor)] {
+            effect.recordLineMovement(point: point, time: time)
+        }
+        for time in [0.030, 0.499] {
+            host.timeOffset = time
+            XCTAssertNil(effect.renderRecordedLine(at: time))
+            XCTAssertEqual(try pixel(in: host, at: outside)[3], 0)
+        }
+        effect.recordLineMovement(point: end, time: 0.500)
+        host.timeOffset = 0.500
+        XCTAssertNil(effect.renderRecordedLine(at: 0.500))
+        let marks = try XCTUnwrap(host.sublayers?.first?.sublayers)
+        XCTAssertEqual(marks.count, 2)
+        marks.last?.opacity = 0.8
+        XCTAssertEqual(try pixel(in: host, at: outside)[3], 0)
+        XCTAssertEqual(try pixel(in: host, at: end)[3], 204)
+    }
+
+    @MainActor func testDenseBurstPreservesALateBendWithoutAddingLayers() async throws {
+        for count in [32, 64] {
+            let host = CALayer()
+            host.bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+            host.speed = 0
+            let effect = TrailEffect(enabled: true)
+            effect.attach(to: host)
+            effect.recordLineMovement(point: CGPoint(x: 64, y: 120), time: 0)
+            for index in 0...count {
+                let phase = Double(index) / Double(count)
+                let y = 120 + max(0, 1 - abs(phase - 0.75) / 0.20) * 36
+                effect.recordLineMovement(point: CGPoint(x: 100 + 128 * phase, y: y), time: 0.016 + phase * 0.008)
+            }
+            host.timeOffset = 0.024
+            XCTAssertNil(effect.renderRecordedLine(at: 0.024))
+            let marks = try XCTUnwrap(host.sublayers?.first?.sublayers)
+            XCTAssertEqual(marks.count, 2)
+            marks.last?.opacity = 0.8
+            XCTAssertEqual(try pixel(in: host, at: CGPoint(x: 196, y: 156))[3], 204)
+            XCTAssertEqual(try pixel(in: host, at: CGPoint(x: 196, y: 120))[3], 0)
+        }
+    }
+
     @MainActor func testTerminalArcFadesAndRestartAndReversalUseStraightMarks() async throws {
         let points = [-0.675, -0.225, 0.225, 0.675].map { angle in
             CGPoint(x: 110 + 80 * sin(angle), y: 45 + 80 * cos(angle))

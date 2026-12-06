@@ -171,8 +171,9 @@ final class TrailMovementTests: XCTestCase {
     @MainActor func testResynchronizationDropsQueuedLinesAndTheTerminalPoint() throws {
         let (overlay, host) = makeOverlay()
         let surface = try XCTUnwrap(host.sublayers?.first { $0.name == "HaloEffects.Trail" })
-        for (time, x) in [(0.0, 100.0), (0.008, 120), (0.009, 130)] {
-            overlay.recordLineMovement(to: CGPoint(x: x, y: 100), time: time)
+        for (time, point) in [(0.0, CGPoint(x: 100, y: 100)), (0.004, CGPoint(x: 110, y: 105)),
+                              (0.008, CGPoint(x: 120, y: 100)), (0.009, CGPoint(x: 130, y: 100))] {
+            overlay.recordLineMovement(to: point, time: time)
         }
         overlay.clearLineCursor(at: 0.010)
         overlay.recordLineMovement(to: CGPoint(x: 160, y: 100), time: 0.0095)

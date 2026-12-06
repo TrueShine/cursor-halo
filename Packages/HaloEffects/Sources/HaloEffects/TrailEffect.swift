@@ -284,9 +284,29 @@ import QuartzCore
         // in one stroked path so they share one layer, opacity and lifetime.
         let path = CGMutablePath()
         path.move(to: start)
-        for point in mark.intermediate { path.addLine(to: point) }
-        path.addLine(to: mark.end)
+        appendObservedLines(mark.intermediate[...], from: start, to: mark.end, on: path)
         return path
+    }
+
+    private func appendObservedLines(_ points: ArraySlice<CGPoint>, from start: CGPoint, to end: CGPoint,
+                                     on path: CGMutablePath) {
+        // Keep retained observations within half a point of the simplified centerline.
+        var distanceSquared: CGFloat = 0.5 * 0.5
+        var farthest: Int?
+        for index in points.indices {
+            let distance = TrailPointBuffer.squaredDistance(points[index], from: start, to: end)
+            if distance > distanceSquared {
+                distanceSquared = distance
+                farthest = index
+            }
+        }
+        guard let farthest else {
+            path.addLine(to: end)
+            return
+        }
+        let point = points[farthest]
+        appendObservedLines(points[..<farthest], from: start, to: point, on: path)
+        appendObservedLines(points[(farthest + 1)...], from: point, to: end, on: path)
     }
 
     private func curveOffset(previous: CGPoint, start: CGPoint, end: CGPoint,
