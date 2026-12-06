@@ -42,6 +42,15 @@ struct EffectsPanes {
         pane(.clickRipple) {
             Section("클릭 물결") {
                 Toggle("클릭 물결 켜기", isOn: model.binding(\.effects.clickRipple.isEnabled))
+                let direction = model.clickDirectionBinding
+                Toggle(isOn: direction) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("좌우 물결 방향 반전")
+                        Text(direction.wrappedValue ? "좌클릭 안으로 · 우클릭 바깥으로" : "좌클릭 바깥으로 · 우클릭 안으로")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Toggle("무지개 색", isOn: model.binding(\.effects.clickRipple.isRainbow))
                 Group {
                     ColorField("좌클릭 색", color: model.binding(\.effects.clickRipple.leftClickColor))
