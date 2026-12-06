@@ -1,0 +1,112 @@
+using System;
+using System.Windows;
+using System.Windows.Media;
+using CursorHalo.Windows;
+using static CursorHalo.Windows.NativeMethods;
+
+internal static class SceneChecks
+{
+    internal static void Run()
+    {
+        SmokeChecks.Run();
+        MixedDpiBoundary();
+        TrailSampling();
+        TrailJoin();
+        AnimationLifecycle();
+        Check(DesktopInput.ButtonDown(0x0005) == (ClickButtons.Left | ClickButtons.Right) &&
+            DesktopInput.ButtonDown(0x000A) == ClickButtons.None, "Raw Input button-down decoding");
+    }
+
+    private static void MixedDpiBoundary()
+    {
+        var left = new DisplayInfo("left", "Left", new PixelRect { Left = -320, Top = -120, Right = 0, Bottom = 180 });
+        var right = new DisplayInfo("right", "Right", new PixelRect { Left = 0, Top = 0, Right = 320, Bottom = 240 });
+        var point = new Point(-5, 60);
+        Check(left.Contains(point) && !right.Contains(point) && !left.Contains(new Point(0, 60)) &&
+            right.Contains(new Point(0, 60)), "Exactly one monitor owns a shared edge.");
+        var leftMatrix = left.ToLocalDips(new Matrix(.5, 0, 0, .5, 0, 0));
+        var rightMatrix = right.ToLocalDips(Matrix.Identity);
+        Check(leftMatrix.Transform(point) == new Point(157.5, 90) && rightMatrix.Transform(point) == point,
+            "Negative virtual coordinates should project into each display's local DIPs.");
+
+        var scene = new EffectScene();
+        scene.Configure(Preset.Recording.Effects, true, 0);
+        scene.Sample(point, 0, scale: 2);
+        var leftImage = SmokeChecks.Render(scene, left.PixelBounds, 0);
+        var rightImage = SmokeChecks.Render(scene, right.PixelBounds, 0);
+        Check(SmokeChecks.Alpha(leftImage, 319, 180) == 89 &&
+            SmokeChecks.Alpha(rightImage, 0, 60) == 89 &&
+            SmokeChecks.Alpha(rightImage, 49, 60) == 89 && SmokeChecks.Alpha(rightImage, 53, 60) == 0,
+            "A highlight crossing the seam should use one physical radius derived from its cursor monitor.");
+    }
+
+    private static void TrailSampling()
+    {
+        var scene = new EffectScene();
+        var trail = new TrailSettings(Enabled: true, ColorMode: TrailColorMode.Sunset);
+        var effects = new EffectSettings { Highlight = new(Enabled: false), Trail = trail };
+        scene.Configure(effects, true, 0);
+        scene.Sample(new Point(10, 10), 0);
+        scene.Sample(new Point(50, 10), .008);
+        scene.Sample(new Point(52, 10), .009);
+        scene.Advance(.024);
+        Check(scene.Trail.Count == 1, "The fast line should emit before the normal rate and hold a close endpoint.");
+        scene.Advance(.027);
+        Check(scene.Trail.Count == 2 && scene.Trail[1].End.Position == new Point(52, 10) &&
+            scene.Trail[1].Time == .009, "A stopped cursor should keep the last real endpoint and its sample time.");
+        scene.Sample(new Point(100, 10), 1);
+        scene.Advance(1);
+        Check(scene.Trail.Count == 0, "Movement after an idle gap should start a new stroke.");
+        foreach (TrailColorMode mode in Enum.GetValues<TrailColorMode>())
+        {
+            var palette = trail with { ColorMode = mode };
+            bool changes = EffectRenderer.TrailColor(palette, 0) != EffectRenderer.TrailColor(palette, .1);
+            Check(changes == (mode != TrailColorMode.Solid), $"Unexpected color progression for {mode}.");
+        }
+
+        scene.Configure(effects with { Trail = trail with { Style = TrailStyle.SparkleParticles, BirthRate = 5 } }, true, 2);
+        scene.Sample(new Point(12, 16), 2);
+        scene.Sample(new Point(30, 16), 2.1);
+        scene.Sample(new Point(50, 16), 2.2);
+        scene.Advance(2.2);
+        Check(scene.Trail.Count == 2, "Sparkles should respect their configured birth rate.");
+    }
+
+    private static void AnimationLifecycle()
+    {
+        var scene = new EffectScene();
+        scene.Configure(new EffectSettings { Highlight = new(IdleFade: true, IdleDelay: 2, FadeDuration: 1) }, true, 0);
+        var point = new Point(16, 16);
+        scene.Sample(point, 1);
+        Check(scene.NextFrameAt(1) == 3 && scene.HighlightOpacity(3.5) == .175 &&
+            scene.HighlightOpacity(4) == 0 && double.IsPositiveInfinity(scene.NextFrameAt(4)),
+            "Idle fade should schedule its own start and stop at zero opacity.");
+        scene.Sample(point, 5, buttons: ClickButtons.Left);
+        Check(scene.HighlightOpacity(5) == .35 && scene.Ripples.Count == 1, "A stationary click restarts the idle fade.");
+        scene.ClearPointer();
+        Check(scene.Cursor is null && scene.Ripples.Count == 0 &&
+            double.IsPositiveInfinity(scene.NextFrameAt(5)), "Resetting the pointer should stop pending frames.");
+    }
+
+    private static void TrailJoin()
+    {
+        var scene = new EffectScene();
+        scene.Configure(new EffectSettings
+        {
+            Highlight = new(Enabled: false),
+            Trail = new(Enabled: true, LineWidth: 10, Lifetime: 1, ColorMode: TrailColorMode.Sunset)
+        }, true, 0);
+        scene.Sample(new Point(16, 16), 0);
+        scene.Sample(new Point(54, 16), .02);
+        scene.Sample(new Point(54, 54), .04);
+        scene.Advance(.04);
+        var frame = SmokeChecks.Render(scene, new Rect(0, 0, 80, 80), .04);
+        Check(SmokeChecks.Alpha(frame, 54, 16) == 204 && SmokeChecks.Alpha(frame, 53, 17) <= 204 &&
+            SmokeChecks.Alpha(frame, 32, 16) is > 0 and <= 204, "Adjacent trail segments should not compound opacity.");
+    }
+
+    internal static void Check(bool result, string message)
+    {
+        if (!result) throw new InvalidOperationException(message);
+    }
+}
