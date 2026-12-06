@@ -48,17 +48,20 @@ internal sealed class EffectScene
         }
     }
 
-    internal bool Sample(Point? point, double now, double scale = 1, ClickButtons buttons = ClickButtons.None)
+    internal bool Sample(Point? point, double now, double scale = 1, ClickButtons buttons = ClickButtons.None) =>
+        SampleInput(point, now, now, scale, buttons);
+
+    internal bool SampleInput(Point? point, double clickTime, double? motionTime, double scale, ClickButtons buttons)
     {
         EffectPoint? cursor = point is { } position ? new EffectPoint(position, scale) : null;
         bool changed = false;
         // A queued click can still be visible after its pointer position becomes stale.
         if (enabled && cursor is { } click)
         {
-            if ((buttons & ClickButtons.Left) != 0) changed |= AddRipple(click, ClickButtons.Left, now);
-            if ((buttons & ClickButtons.Right) != 0) changed |= AddRipple(click, ClickButtons.Right, now);
+            if ((buttons & ClickButtons.Left) != 0) changed |= AddRipple(click, ClickButtons.Left, clickTime);
+            if ((buttons & ClickButtons.Right) != 0) changed |= AddRipple(click, ClickButtons.Right, clickTime);
         }
-        if (now < pointerTime) return changed;
+        if (motionTime is not { } now || now < pointerTime) return changed;
         pointerTime = now;
         if (cursor is not { } sample)
         {

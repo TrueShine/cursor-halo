@@ -11,11 +11,11 @@ internal readonly record struct DesktopMouseSample(Point Position, ClickButtons 
     internal static DesktopMouseSample FromRawInput(NativeMethods.QueuedMessage message, ushort flags) =>
         new(new Point(message.Cursor.X, message.Cursor.Y), DesktopInput.ButtonDown(flags), message.Time);
 
-    internal double TimeSince(ulong clockStart, ulong uptime)
+    internal long WindowsTick(ulong uptime)
     {
         // MSG.time uses the low 32 bits of the system tick count and can wrap between event and dispatch.
         int age = unchecked((int)((uint)uptime - MessageTime));
-        return ((long)uptime - (long)clockStart - age) / 1000d;
+        return (long)uptime - age;
     }
 }
 

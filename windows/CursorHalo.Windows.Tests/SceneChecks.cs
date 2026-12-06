@@ -12,6 +12,7 @@ internal static class SceneChecks
         MixedDpiBoundary();
         DelayedClicks();
         RebuildKeepsQueuedClicksSeparate();
+        RebuildUsesWindowsTicks();
         TrailSampling();
         TrailJoin();
         AnimationLifecycle();
@@ -99,9 +100,8 @@ internal static class SceneChecks
             Check(DesktopInput.TakeQueuedInput(ref queued, handle, out var message) &&
                 !DesktopInput.TakeQueuedInput(ref queued, handle, out _), "A raw input message should be consumed once.");
             var sample = DesktopMouseSample.FromRawInput(message, flags);
-            double eventTime = sample.TimeSince(start, dispatch);
-            DesktopEffects.RouteSample(scene, screens, sample.Position, eventTime, sample.Buttons);
-            DesktopEffects.RouteSample(selected, screens.AsSpan(0, 1), sample.Position, eventTime, sample.Buttons);
+            DesktopEffects.RouteQueuedSample(scene, screens, sample, start, dispatch, .17, null);
+            DesktopEffects.RouteQueuedSample(selected, screens.AsSpan(0, 1), sample, start, dispatch, .17, null);
         }
 
         Deliver(1, -80, 16, 0);
@@ -222,6 +222,64 @@ internal static class SceneChecks
         var frame = SmokeChecks.Render(scene, new Rect(0, 0, 80, 80), .04);
         Check(SmokeChecks.Alpha(frame, 54, 16) == 204 && SmokeChecks.Alpha(frame, 53, 17) <= 204 &&
             SmokeChecks.Alpha(frame, 32, 16) is > 0 and <= 204, "Adjacent trail segments should not compound opacity.");
+    }
+
+    private static void RebuildUsesWindowsTicks()
+    {
+        var left = new DisplayInfo("left", "Left", new PixelRect { Left = -320, Top = -120, Right = 0, Bottom = 180 });
+        var right = new DisplayInfo("right", "Right", new PixelRect { Left = 0, Top = 0, Right = 320, Bottom = 240 });
+        (DisplayInfo Display, double Scale)[] screens = [(left, 1.5), (right, 1)];
+        var effects = new EffectSettings { Highlight = new(Enabled: false), Trail = new(Enabled: true) };
+        var newPointer = new Point(40, 60);
+
+        foreach (ulong offset in new[] { 0UL, (1UL << 32) - 1049 })
+        {
+            const ulong clockStart = 1000;
+            const ulong stopwatchStart = 1014;
+            const ulong rebuild = 1049;
+            const ulong dispatch = 1059;
+            const double rebuildFrame = (rebuild - stopwatchStart) / 1000d;
+            const double dispatchFrame = (dispatch - stopwatchStart) / 1000d;
+            var seed = (Tick: offset + rebuild, FrameTime: rebuildFrame);
+            var scene = new EffectScene();
+            scene.Configure(effects, true, 0);
+            DesktopEffects.RouteSample(scene, screens, newPointer, rebuildFrame, ClickButtons.None);
+
+            void Deliver(int x, ulong tick, ulong uptime, double now, ClickButtons buttons = ClickButtons.None)
+            {
+                var sample = new DesktopMouseSample(new Point(x, 60), buttons, unchecked((uint)(offset + tick)));
+                DesktopEffects.RouteQueuedSample(scene, screens, sample, offset + clockStart, offset + uptime, now, seed);
+            }
+
+            Deliver(-24, 1045, dispatch, dispatchFrame, ClickButtons.Left);
+            Deliver(0, rebuild, dispatch, dispatchFrame, ClickButtons.Right);
+            Deliver(-500, rebuild, dispatch, dispatchFrame);
+            scene.Advance(.055);
+            Check(scene.Cursor == new EffectPoint(newPointer, 1) && scene.Trail.Count == 0 &&
+                scene.Ripples is [var leftClick, var rightClick] &&
+                leftClick == new Ripple(new EffectPoint(new Point(-24, 60), 1.5), ClickButtons.Left, .045) &&
+                rightClick == new Ripple(new EffectPoint(new Point(0, 60), 1), ClickButtons.Right, .045),
+                "Past and same-tick events should retain their click data without moving the rebuilt cursor, even across wrap.");
+
+            Deliver(-4, 1050, 1066, .052);
+            Deliver(-8, 1050, 1068, .054);
+            scene.Advance(.07);
+            Check(scene.Cursor == new EffectPoint(new Point(-8, 60), 1.5) &&
+                scene.Trail is [var boundary, var endpoint] &&
+                boundary.Start == new EffectPoint(newPointer, 1) &&
+                boundary.End == new EffectPoint(new Point(-4, 60), 1.5) &&
+                endpoint.End.Position == new Point(-8, 60),
+                "A newer tick should cross the DPI boundary, with further samples in that tick following queue order.");
+        }
+
+        var clockAhead = new EffectScene();
+        clockAhead.Configure(effects, true, 0);
+        DesktopEffects.RouteSample(clockAhead, screens, newPointer, .07, ClickButtons.None);
+        DesktopEffects.RouteQueuedSample(clockAhead, screens, new DesktopMouseSample(new Point(-24, 60),
+            ClickButtons.Left, 1050), 1000, 1059, .08, (1049, .07));
+        Check(clockAhead.Cursor == new EffectPoint(new Point(-24, 60), 1.5) && clockAhead.Trail.Count == 0 &&
+            clockAhead.Ripples is [var newer] && newer.Time == .05,
+            "A post-rebuild tick should move the pointer even when its projected click time is behind the frame clock.");
     }
 
     internal static void Check(bool result, string message)
