@@ -7,12 +7,19 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length != 0) return 2;
         try
         {
+            if (args is ["--desktop-smoke"])
+            {
+                DesktopChecks.Run();
+                Console.WriteLine("Windows desktop integration passed.");
+                return 0;
+            }
+            if (args.Length != 0) return 2;
             SettingsRoundTrip();
             InvalidSettings();
-            Console.WriteLine("Windows settings tests passed.");
+            SceneChecks.Run();
+            Console.WriteLine("Windows settings and effects tests passed.");
             return 0;
         }
         catch (Exception error)

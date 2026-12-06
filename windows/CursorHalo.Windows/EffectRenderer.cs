@@ -22,12 +22,7 @@ internal static class EffectRenderer
         }
         foreach (var mark in scene.Trail)
         {
-            double extent = effects.Trail.Style == TrailStyle.Line
-                ? effects.Trail.LineWidth * mark.End.Scale / 2
-                : effects.Trail.ParticleSize * mark.End.Scale * 2.5;
-            var cover = new Rect(mark.Start?.Position ?? mark.End.Position, mark.End.Position);
-            cover.Inflate(extent, extent);
-            if (!cover.IntersectsWith(bounds)) continue;
+            if (!TrailBounds(mark, effects.Trail).IntersectsWith(bounds)) continue;
             DrawTrail(context, mark, effects.Trail, now);
             hasContent = true;
         }
@@ -197,7 +192,17 @@ internal static class EffectRenderer
 
     private static Rgba FromRgb(uint rgb) => new((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
 
-    private static Rect CircleBounds(EffectPoint point, double radius)
+    internal static Rect TrailBounds(TrailMark mark, TrailSettings settings)
+    {
+        double extent = settings.Style == TrailStyle.Line
+            ? settings.LineWidth * mark.End.Scale / 2
+            : settings.ParticleSize * mark.End.Scale * 2.5;
+        var cover = new Rect(mark.Start?.Position ?? mark.End.Position, mark.End.Position);
+        cover.Inflate(extent, extent);
+        return cover;
+    }
+
+    internal static Rect CircleBounds(EffectPoint point, double radius)
     {
         double extent = radius * point.Scale;
         return new Rect(point.Position.X - extent, point.Position.Y - extent, 2 * extent, 2 * extent);

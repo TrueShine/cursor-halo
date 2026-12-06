@@ -13,8 +13,10 @@ internal sealed class DesktopInput : IDisposable
     private static readonly uint HeaderSize = (uint)Marshal.SizeOf<NativeMethods.RawInputHeader>();
     private static readonly uint MouseInputSize = (uint)Marshal.SizeOf<NativeMethods.RawInput>();
 
-    internal event Action<Point, ushort>? Sample;
+    internal nint Handle => source.Handle;
+    internal event Action<Point, ClickButtons>? Sample;
     internal event Action? DisplaysChanged;
+    internal event Action<ShortcutAction>? HotkeyPressed;
 
     internal DesktopInput()
     {
@@ -37,18 +39,35 @@ internal sealed class DesktopInput : IDisposable
 
     private nint WindowMessage(nint window, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == NativeMethods.WmDisplayChange)
-            DisplaysChanged?.Invoke();
-        if (message == NativeMethods.WmInput)
+        switch (message)
         {
-            uint size = MouseInputSize;
-            uint read = NativeMethods.GetRawInputData(lParam, 0x10000003, out var input, ref size, HeaderSize);
-            if (read == MouseInputSize && input.Header.Type == 0 && CursorPosition() is Point point)
-                Sample?.Invoke(point, input.Mouse.ButtonFlags);
-            // WPF's default message processing handles the foreground WM_INPUT cleanup.
+            case NativeMethods.WmDisplayChange:
+                DisplaysChanged?.Invoke();
+                break;
+            case NativeMethods.WmHotkey:
+                HotkeyPressed?.Invoke((ShortcutAction)(int)wParam);
+                handled = true;
+                break;
+            case NativeMethods.WmInput:
+                uint size = MouseInputSize;
+                uint read = NativeMethods.GetRawInputData(lParam, 0x10000003, out var input, ref size, HeaderSize);
+                if (read == MouseInputSize && input.Header.Type == 0 && CursorPosition() is Point point)
+                    Sample?.Invoke(point, ButtonDown(input.Mouse.ButtonFlags));
+                // WPF's default message processing handles the foreground WM_INPUT cleanup.
+                break;
         }
 
         return 0;
+    }
+
+    internal static ClickButtons ButtonDown(ushort rawFlags)
+    {
+        const int leftDown = 0x0001;
+        const int rightDown = 0x0004;
+        var clicks = ClickButtons.None;
+        if ((rawFlags & leftDown) != 0) clicks |= ClickButtons.Left;
+        if ((rawFlags & rightDown) != 0) clicks |= ClickButtons.Right;
+        return clicks;
     }
 
     public void Dispose()

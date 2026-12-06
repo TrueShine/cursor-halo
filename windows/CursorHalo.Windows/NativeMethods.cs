@@ -14,6 +14,7 @@ internal static class NativeMethods
     internal const int WmDpiChanged = 0x02E0;
     internal const int WmNcHitTest = 0x0084;
     internal const int WmMouseActivate = 0x0021;
+    internal const int WmHotkey = 0x0312;
     internal static readonly nint Topmost = new(-1);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -28,6 +29,15 @@ internal static class NativeMethods
         public int Left, Top, Right, Bottom;
         public readonly int Width => Right - Left;
         public readonly int Height => Bottom - Top;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct MonitorInfo
+    {
+        public uint Size;
+        public PixelRect Bounds, WorkArea;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -64,6 +74,10 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool EnumDisplayMonitors(nint dc, nint clip, MonitorCallback callback, nint data);
 
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y,
@@ -80,4 +94,12 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern uint GetRawInputData(nint input, uint command, out RawInput data,
         ref uint size, uint headerSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool UnregisterHotKey(nint window, int id);
 }

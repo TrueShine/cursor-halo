@@ -104,6 +104,21 @@ internal sealed class EffectScene
 
     internal double SpotlightOpacity(double now) => Effects.Spotlight.DimOpacity * SpotlightFraction(now);
 
+    internal bool Affects(Rect bounds, double now)
+    {
+        if (Cursor is { } cursor && (SpotlightOpacity(now) > 0 ||
+            (HighlightOpacity(now) > 0 && EffectRenderer.CircleBounds(cursor, Effects.Highlight.Diameter / 2)
+                .IntersectsWith(bounds))))
+            return true;
+        foreach (var ripple in ripples)
+            if (EffectRenderer.CircleBounds(ripple.Point, Effects.Ripple.Diameter / 2).IntersectsWith(bounds))
+                return true;
+        foreach (var mark in trail)
+            if (EffectRenderer.TrailBounds(mark, Effects.Trail).IntersectsWith(bounds))
+                return true;
+        return false;
+    }
+
     private double SpotlightFraction(double now)
     {
         double target = SpotlightTarget ? 1 : 0;
