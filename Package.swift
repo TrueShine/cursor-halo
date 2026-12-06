@@ -7,6 +7,7 @@ let package = Package(
     dependencies: [
         .package(path: "Packages/HaloEffects"),
         .package(path: "Packages/HaloSettings"),
+        .package(path: "Packages/HaloSettingsUI"),
     ],
     targets: [
         .target(name: "HaloCore", dependencies: [
@@ -17,6 +18,7 @@ let package = Package(
             "HaloCore",
             .product(name: "HaloEffects", package: "HaloEffects"),
             .product(name: "HaloSettings", package: "HaloSettings"),
+            .product(name: "HaloSettingsUI", package: "HaloSettingsUI"),
         ], path: "Sources/CursorHalo"),
         .testTarget(name: "HaloCoreTests", dependencies: [
             "HaloCore",

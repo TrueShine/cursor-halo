@@ -4,6 +4,7 @@ import AppKit
 import HaloCore
 import HaloEffects
 import HaloSettings
+import HaloSettingsUI
 
 /// 화면 하나를 덮는 투명 창. 입력은 전부 아래 앱으로 통과. 그리기는 HaloEffects 렌더러가 레이어에 한다.
 final class OverlayWindow: NSWindow {
@@ -36,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var effects: OverlayEffects?
     var monitors: [Any] = []
     var hotkeyErrors: [HotkeyAction: HotkeyError] = [:]
+    lazy var settingsWindow = SettingsWindowController(store: store, hotkeys: hotkeys)
     var shownTarget: DisplayTargetMode?
     /// 이동은 표시 프레임 간격에 최신 한 건만 반영한다. 간격 안에 몰린 이동만 미뤘다가 한 번 처리하고,
     /// 상시 타이머·디스플레이 링크를 두지 않아 정지 CPU 0 을 지킨다.
@@ -238,10 +240,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        // 설정 창은 HaloSettingsUI 머지 후 연결한다. 지금은 자리만.
-        menu.addItem(withTitle: "설정…", action: nil, keyEquivalent: ",").isEnabled = false
+        // 미래 버전 보호 중에도 연다 — 설정 창에서 초기화·가져오기로 보호를 풀 수 있다.
+        let settingsItem = ClosureMenuItem(title: "설정…") { [weak self] in self?.showSettings() }
+        settingsItem.keyEquivalent = ","
+        menu.addItem(settingsItem)
         let quit = NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
+    }
+
+    func showSettings() {
+        settingsWindow.show()
+        // 창이 열리며 저장된 단축키를 그대로 등록하므로, 미래 버전 보호 중이면 앱 기준으로 다시 놓는다.
+        hotkeyErrors = hotkeys.sync(store.requestedHotkeys)
     }
 
     // 메뉴가 열려 있는 동안은 메뉴가 이벤트를 직접 추적하므로, 닫힐 때 커서 위치를 다시 맞춘다.
