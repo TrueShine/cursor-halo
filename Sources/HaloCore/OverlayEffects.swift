@@ -28,31 +28,46 @@ import QuartzCore
     /// frames[i] 는 전역 AppKit 좌표의 화면 프레임, layers[i] 는 그 화면 오버레이 창의 루트 레이어.
     public init(frames: [CGRect], layers: [CALayer], settings: EffectSettings) {
         screens = zip(frames, layers).map { Screen(frame: $0, layer: $1) }
-        apply(settings)
+        apply(settings, previous: nil)
     }
 
     public func apply(_ settings: EffectSettings) {
+        guard settings != self.settings else { return }
+        apply(settings, previous: self.settings)
+    }
+
+    private func apply(_ settings: EffectSettings, previous: EffectSettings?) {
         self.settings = settings
+        let highlight = previous?.highlight == settings.highlight ? nil : HaloEffects.HighlightSettings(settings.highlight)
+        let ripple = previous?.clickRipple == settings.clickRipple ? nil : HaloEffects.ClickRippleSettings(settings.clickRipple)
+        let spotlight = previous?.spotlight == settings.spotlight ? nil : HaloEffects.SpotlightSettings(settings.spotlight)
+        let trail = previous?.trail == settings.trail ? nil : HaloEffects.TrailSettings(settings.trail)
+        // 정지 중에도 크기가 변하거나 효과가 켜지면 최신 위치에서 화면 경계를 다시 계산한다.
+        let placeHighlight = settings.highlight.isEnabled
+            && (previous?.highlight.diameter != settings.highlight.diameter || previous?.highlight.isEnabled != true)
+        let placeSpotlight = settings.spotlight.isEnabled
+            && (previous?.spotlight.radius != settings.spotlight.radius
+                || previous?.spotlight.edgeSoftness != settings.spotlight.edgeSoftness || previous?.spotlight.isEnabled != true)
         batched {
             for s in screens {
-                s.highlight.settings = .init(settings.highlight)
-                s.ripple.settings = .init(settings.clickRipple)
-                s.spotlight.settings = .init(settings.spotlight)
-                s.trail.settings = .init(settings.trail)
-            }
-            // 켜기 전에 위치부터 맞춘다. 꺼진 동안 이동을 건너뛰었으므로 켜는 순간 최신 위치가 필요하다.
-            // 트레일은 이동 궤적이라, 클릭은 지나간 입력이라 다시 재생하지 않는다.
-            if let g = lastGlobal {
-                for s in screens {
-                    place(s.highlight, g, radius: highlightRadius, s.frame, time: 0)
-                    place(s.spotlight, g, radius: spotlightRadius, s.frame, time: 0)
+                if let highlight {
+                    s.highlight.settings = highlight
+                    if placeHighlight, let g = lastGlobal { place(s.highlight, g, radius: highlightRadius, s.frame, time: 0) }
+                    s.highlight.setEnabled(settings.highlight.isEnabled)
                 }
-            }
-            for s in screens {
-                s.highlight.setEnabled(settings.highlight.isEnabled)
-                s.ripple.setEnabled(settings.clickRipple.isEnabled)
-                s.spotlight.setEnabled(settings.spotlight.isEnabled)
-                s.trail.setEnabled(settings.trail.isEnabled)
+                if let ripple {
+                    s.ripple.settings = ripple
+                    s.ripple.setEnabled(settings.clickRipple.isEnabled)
+                }
+                if let spotlight {
+                    if placeSpotlight, let g = lastGlobal { place(s.spotlight, g, radius: spotlightRadius, s.frame, time: 0) }
+                    s.spotlight.settings = spotlight
+                    s.spotlight.setEnabled(settings.spotlight.isEnabled)
+                }
+                if let trail {
+                    s.trail.settings = trail
+                    s.trail.setEnabled(settings.trail.isEnabled)
+                }
             }
         }
     }

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SettingsView: View {
     let model: SettingsModel
+    let appVersion: String?
     @State private var confirmsReset = false
 
     var body: some View {
@@ -49,6 +50,9 @@ struct SettingsView: View {
                     .tabItem { Label("프리셋", systemImage: "square.stack") }
                 Form {
                     Section("Cursor Halo") {
+                        if let appVersion, !appVersion.isEmpty {
+                            LabeledContent("버전", value: appVersion)
+                        }
                         Label {
                             Text("특정 창만 공유하면 효과가 안 보입니다 — 화면 전체 공유를 쓰세요.")
                         } icon: {
@@ -85,5 +89,7 @@ struct SettingsView: View {
         model: SettingsModel(
             store: SettingsStore(userDefaults: .standard, storageKey: "HaloSettingsUI.preview.\(UUID())"),
             hotkeys: HotkeyManager()
-        ))
+        ),
+        appVersion: nil
+    )
 }

@@ -115,6 +115,8 @@ token.cancel()
 
 > **주의 (`isWriteBlockedForFutureVersion`)**: 앱 다운그레이드 등으로 저장된 설정의 `schemaVersion`이 현재 버전보다 높으면, `SettingsStore`는 원본 데이터를 `lastBackupKey`에 백업하고 기존 설정 유실을 막기 위해 쓰기를 차단합니다(`store.isWriteBlockedForFutureVersion == true`, 쓰기 시 `SettingsStoreError.futureVersionProtected` 반환). 앱은 시작 시 이 상태를 확인해 사용자에게 **"더 최신 버전에서 저장된 설정이 있어 변경 내용이 저장되지 않는다"**는 안내와 함께 앱 업데이트 또는 명시적 초기화(`try store.resetToDefaults()`) / JSON 가져오기(`try store.importJSONData(_:)`) 선택지를 표시해야 합니다.
 
+`SettingsStore`는 인스턴스별로 저장 순서를 관리합니다. 지연 저장(`flushPendingChanges()`와 종료 시 플러시 포함)과 `reload()`의 마이그레이션 쓰기는 저장 직전에 스키마를 확인합니다. 다른 인스턴스나 프로세스가 같은 키에 쓰면 확인과 쓰기 사이에 그 변경이 들어올 수 있습니다. 즉시 쓰기는 해당 스토어가 이미 감지한 미래 버전 차단 상태를 따릅니다. 동기 `UserDefaults` 관찰자는 같은 스레드에서 스토어를 다시 호출할 수 있으며, 현재 쓰기가 끝나야 완료되는 다른 쓰기를 기다리면 교착할 수 있습니다.
+
 ### 전역 단축키 연결 및 충돌 처리
 
 ```swift

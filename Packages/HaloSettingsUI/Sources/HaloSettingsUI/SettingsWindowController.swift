@@ -6,15 +6,17 @@ import SwiftUI
 @MainActor
 public final class SettingsWindowController {
     private let model: SettingsModel
+    private let appVersion: String?
     private var window: NSWindow?
 
-    public init(store: SettingsStore, hotkeys: HotkeyManager) {
+    public init(store: SettingsStore, hotkeys: HotkeyManager, appVersion: String? = nil) {
         model = SettingsModel(store: store, hotkeys: hotkeys)
+        self.appVersion = appVersion
     }
 
     public func show() {
         if window == nil {
-            let hosting = NSHostingController(rootView: SettingsView(model: model))
+            let hosting = NSHostingController(rootView: SettingsView(model: model, appVersion: appVersion))
             let settingsWindow = NSWindow(contentViewController: hosting)
             settingsWindow.title = "Cursor Halo 설정"
             settingsWindow.styleMask = [.titled, .closable, .miniaturizable, .resizable]

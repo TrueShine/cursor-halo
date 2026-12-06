@@ -2,16 +2,35 @@ import QuartzCore
 
 @MainActor public final class SpotlightEffect: CursorEffect {
     private static let tileBorder: CGFloat = 4
+    private struct BitmapGeometry: Equatable {
+        let clear: CGFloat
+        let outer: CGFloat
+        let scale: CGFloat
+    }
+    private final class CachedBitmap {
+        let geometry: BitmapGeometry
+        weak var image: CGImage?
+
+        init(geometry: BitmapGeometry, image: CGImage) {
+            self.geometry = geometry
+            self.image = image
+        }
+    }
+
+    // Keep recent geometries for mixed-scale displays. The layers own the images.
+    private static let bitmapCacheCapacity = 3
+    private static var cachedBitmaps: [CachedBitmap] = []
 
     public var settings: SpotlightSettings {
         didSet {
             guard settings != oldValue else { return }
-            if surface.layer.superlayer != nil,
-               settings.radius != oldValue.radius || settings.edgeSoftness != oldValue.edgeSoftness {
-                updateTile()
+            if settings.radius != oldValue.radius || settings.edgeSoftness != oldValue.edgeSoftness {
+                tileNeedsUpdate = true
+                if isEnabled { updateMask() }
             }
-            updateColor()
-            if isEnabled { updateMask() }
+            if settings.colorHex != oldValue.colorHex || settings.darkness != oldValue.darkness {
+                updateColor()
+            }
         }
     }
     public private(set) var isEnabled: Bool
@@ -22,7 +41,7 @@ import QuartzCore
     private let tile = CALayer()
     private let hardCutout = CAShapeLayer()
     private var point: CGPoint?
-    private var softRadius: CGFloat = 0
+    private var tileNeedsUpdate = true
     private var maskBounds: CGRect?
 
     public init(settings: SpotlightSettings = .init(), enabled: Bool = false) {
@@ -52,9 +71,8 @@ import QuartzCore
     }
 
     public func attach(to layer: CALayer) {
-        let needsTile = surface.layer.superlayer == nil || surface.layer.contentsScale != layer.contentsScale
+        if surface.layer.contentsScale != layer.contentsScale { tileNeedsUpdate = true }
         surface.attach(to: layer)
-        if needsTile { updateTile() }
         if isEnabled || surface.layer.animation(forKey: "toggleFade") != nil { updateMask() }
     }
 
@@ -125,11 +143,18 @@ import QuartzCore
                 sizeCovers(for: bounds.size)
             }
         }
+        let clearRadius = clamped(settings.radius, to: 1...1200, fallback: 160)
+        let softness = clamped(settings.edgeSoftness, to: 0...600, fallback: 40)
+        let softRadius = clearRadius + softness
         guard let point, bounds.insetBy(dx: -softRadius, dy: -softRadius).contains(point) else {
             if layer.mask != nil { layer.mask = nil }
             return
         }
 
+        if tileNeedsUpdate {
+            updateTile(clearRadius: clearRadius, softness: softness)
+            tileNeedsUpdate = false
+        }
         tile.position = point
         if layer.mask == nil { layer.mask = cutout }
     }
@@ -150,12 +175,11 @@ import QuartzCore
         )
     }
 
-    private func updateTile() {
-        let clearRadius = clamped(settings.radius, to: 1...1200, fallback: 160)
-        let softness = clamped(settings.edgeSoftness, to: 0...600, fallback: 40)
-        softRadius = clearRadius + softness
+    private func updateTile(clearRadius: CGFloat, softness: CGFloat) {
+        let softRadius = clearRadius + softness
         let scale = clamped(surface.layer.contentsScale, to: 1...3, fallback: 1)
-        let image = softness > 0 ? Self.radialMask(clear: clearRadius, outer: softRadius, scale: scale) : nil
+        let geometry = BitmapGeometry(clear: clearRadius, outer: softRadius, scale: scale)
+        let image = softness > 0 ? Self.radialMask(for: geometry) : nil
         let diameter = ((image == nil ? clearRadius : softRadius) + Self.tileBorder) * 2
         let bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
         withoutImplicitAnimations {
@@ -175,25 +199,58 @@ import QuartzCore
         }
     }
 
-    private static func radialMask(clear: CGFloat, outer: CGFloat, scale: CGFloat) -> CGImage? {
-        let diameter = (outer + tileBorder) * 2
-        // Bound the cached grayscale+alpha bitmap to 32 MiB.
-        let pixels = min(Int(ceil(diameter * scale)), 4096)
+    private static func radialMask(for geometry: BitmapGeometry) -> CGImage? {
+        if let image = cachedBitmaps.first(where: { $0.geometry == geometry })?.image { return image }
+        let diameter = (geometry.outer + tileBorder) * 2
+        // Bound each grayscale+alpha bitmap to 32 MiB.
+        let pixels = min(Int(ceil(diameter * geometry.scale)), 4096)
         let colorSpace = CGColorSpaceCreateDeviceGray()
         guard let context = CGContext(
             data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
             space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let gradient = CGGradient(
-            colorSpace: colorSpace, colorComponents: [1, 0, 1, 1], locations: [0, 1], count: 2
-        ) else { return nil }
+        ), let data = context.data else { return nil }
 
+        // Only the feathered annulus needs per-pixel math. Sample one quadrant and
+        // mirror its rows and columns. Both channels store alpha (premultiplied white).
         let pixelsPerPoint = CGFloat(pixels) / diameter
-        let center = CGPoint(x: CGFloat(pixels) / 2, y: CGFloat(pixels) / 2)
-        context.drawRadialGradient(
-            gradient, startCenter: center, startRadius: clear * pixelsPerPoint, endCenter: center,
-            endRadius: outer * pixelsPerPoint, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-        )
-        return context.makeImage()
+        let innerPixels = geometry.clear * pixelsPerPoint
+        let outerPixels = geometry.outer * pixelsPerPoint
+        let innerSquared = innerPixels * innerPixels
+        let outerSquared = outerPixels * outerPixels
+        let alphaPerPixel = 255 / (outerPixels - innerPixels)
+        let last = pixels - 1
+        let midpoint = CGFloat(last) / 2
+        let half = (pixels + 1) / 2
+        let bytesPerRow = context.bytesPerRow
+        for y in 0..<half {
+            let dy = midpoint - CGFloat(y)
+            let dySquared = dy * dy
+            let row = data.advanced(by: y * bytesPerRow)
+            memset(row, 255, pixels * 2)
+            if dySquared < outerSquared {
+                let softStart = Int(ceil(midpoint - sqrt(outerSquared - dySquared)))
+                let clearStart = dySquared < innerSquared
+                    ? Int(ceil(midpoint - sqrt(innerSquared - dySquared))) : half
+                if clearStart < half {
+                    memset(row.advanced(by: clearStart * 2), 0, (pixels - clearStart * 2) * 2)
+                }
+                let samples = row.assumingMemoryBound(to: UInt16.self)
+                for x in softStart..<clearStart {
+                    let dx = midpoint - CGFloat(x)
+                    let distance = sqrt(dx * dx + dySquared)
+                    let alpha = UInt16(min(255, max(0, (distance - innerPixels) * alphaPerPixel + 0.5)))
+                    let sample = alpha * 0x0101
+                    samples[x] = sample
+                    samples[last - x] = sample
+                }
+            }
+            if y != last - y { memcpy(data.advanced(by: (last - y) * bytesPerRow), row, pixels * 2) }
+        }
+        guard let image = context.makeImage() else { return nil }
+        cachedBitmaps.removeAll { $0.image == nil }
+        if cachedBitmaps.count == bitmapCacheCapacity { cachedBitmaps.removeFirst() }
+        cachedBitmaps.append(CachedBitmap(geometry: geometry, image: image))
+        return image
     }
 }
 
