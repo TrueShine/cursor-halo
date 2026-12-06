@@ -49,21 +49,28 @@ struct PresetsPane: View {
             switch prompt {
             case .delete(let preset):
                 Button("삭제", role: .destructive) { model.deletePreset(preset.id) }
+            case .restore(let id, _):
+                Button("기본값으로 복원", role: .destructive) { model.resetBuiltInPreset(id) }
             case .save, .rename:
                 TextField("프리셋 이름", text: $name)
                 Button("저장") {
                     switch prompt {
                     case .save: model.savePreset(name: name)
                     case .rename(let preset): model.renamePreset(preset.id, name: name)
-                    case .delete: break
+                    case .delete, .restore: break
                     }
                 }
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             Button("취소", role: .cancel) {}
         } message: { prompt in
-            if case .delete(let preset) = prompt {
+            switch prompt {
+            case .delete(let preset):
                 Text("‘\(preset.name)’ 프리셋을 삭제하시겠습니까?")
+            case .restore(_, let name):
+                Text("‘\(name)’ 프리셋의 이름과 효과를 기본값으로 되돌립니다.")
+            case .save, .rename:
+                EmptyView()
             }
         }
     }
@@ -71,12 +78,21 @@ struct PresetsPane: View {
     private func presetRow(_ preset: EffectPreset) -> some View {
         let active = model.settings.activePresetID == preset.id
         return LabeledContent {
-            if !preset.isBuiltIn {
-                Button("이름 변경…") {
-                    name = preset.name
-                    prompt = .rename(preset)
+            Button("이름 변경…") {
+                name = preset.name
+                prompt = .rename(preset)
+            }
+            .accessibilityLabel("\(preset.name) 프리셋 이름 변경")
+
+            if let id = BuiltInPresetID(rawValue: preset.id) {
+                Button("기본값으로 복원…") {
+                    prompt = .restore(id, name: preset.name)
                 }
+                .accessibilityLabel("\(preset.name) 프리셋 기본값으로 복원")
+                .disabled(preset == id.defaultPreset && !(active && model.settings.isActivePresetModified))
+            } else if !preset.isBuiltIn {
                 Button("삭제…") { prompt = .delete(preset) }
+                    .accessibilityLabel("\(preset.name) 프리셋 삭제")
             }
             Button("적용") { model.applyPreset(preset.id) }
                 .accessibilityLabel("\(preset.name) 적용")
@@ -103,12 +119,14 @@ struct PresetsPane: View {
         case save
         case rename(EffectPreset)
         case delete(EffectPreset)
+        case restore(BuiltInPresetID, name: String)
 
         var title: String {
             switch self {
             case .save: "사용자 프리셋 저장"
             case .rename: "프리셋 이름 변경"
             case .delete: "프리셋 삭제"
+            case .restore: "프리셋을 기본값으로 복원할까요?"
             }
         }
     }

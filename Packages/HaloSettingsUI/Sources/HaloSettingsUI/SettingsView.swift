@@ -4,13 +4,27 @@ import SwiftUI
 
 struct SettingsView: View {
     let model: SettingsModel
+    @State private var confirmsReset = false
 
     var body: some View {
         let effects = EffectsPanes(model: model)
         VStack(spacing: 0) {
             if model.isWriteProtected {
-                Label("더 최신 버전에서 저장한 설정입니다. 앱을 업데이트하거나 일반 탭에서 설정 파일을 가져오세요.", systemImage: "exclamationmark.triangle")
-                    .padding(12)
+                HStack {
+                    Label(
+                        "더 최신 버전에서 저장한 설정입니다. 앱을 업데이트하거나 일반 탭에서 설정 파일을 가져오세요.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    Spacer()
+                    Button("기본값으로 재설정…") { confirmsReset = true }
+                        .alert("설정을 기본값으로 재설정할까요?", isPresented: $confirmsReset) {
+                            Button("기본값으로 재설정", role: .destructive) { model.resetToDefaults() }
+                            Button("취소", role: .cancel) {}
+                        } message: {
+                            Text("현재 설정과 사용자 프리셋을 앱 기본값으로 교체합니다.")
+                        }
+                }
+                .padding(12)
             }
             TabView {
                 GeneralPane(model: model)

@@ -60,6 +60,14 @@ final class SettingsModel {
         perform { try store.overwritePresetWithCurrentEffects(id: id) }
     }
 
+    func resetBuiltInPreset(_ id: BuiltInPresetID) {
+        perform { try store.resetBuiltInPreset(id) }
+    }
+
+    func resetToDefaults() {
+        perform { try store.resetToDefaults() }
+    }
+
     func refreshHotkeys() {
         guard recordingAction == nil else { return }
         registrationErrors = hotkeys.apply(bindings: store.settings.hotkeys)
@@ -110,7 +118,7 @@ final class SettingsModel {
         } catch let error as HotkeyError {
             lastAttempt = (action, error)
         } catch {
-            operationError = error.localizedDescription
+            reportError(error, fallback: "단축키를 저장하지 못했습니다. 다시 시도해 주세요.")
         }
     }
 
@@ -125,13 +133,38 @@ final class SettingsModel {
         return registrationErrors[action]
     }
 
-    func perform(_ operation: () throws -> Void) {
+    func perform(
+        errorMessage: String = "설정을 저장하지 못했습니다. 다시 시도해 주세요.",
+        _ operation: () throws -> Void
+    ) {
         do {
             try operation()
         } catch {
-            operationError = error.localizedDescription
+            reportError(error, fallback: errorMessage)
         }
         refreshFromStore()
+    }
+
+    private func reportError(_ error: any Error, fallback: String) {
+        operationError =
+            switch error {
+            case SettingsStoreError.futureVersionProtected:
+                "더 최신 버전에서 저장한 설정은 변경할 수 없습니다. 앱을 업데이트하거나 설정을 재설정해 주세요."
+            case SettingsMigrationError.unsupportedFutureVersion:
+                "더 최신 버전에서 만든 설정 파일입니다. 앱을 업데이트한 뒤 다시 가져와 주세요."
+            case is SettingsMigrationError:
+                "설정 파일을 읽을 수 없습니다. Cursor Halo에서 내보낸 JSON 파일을 선택해 주세요."
+            case PresetError.presetNotFound:
+                "프리셋을 찾을 수 없습니다. 목록에서 다시 선택해 주세요."
+            case PresetError.cannotDeleteBuiltInPreset:
+                "기본 프리셋은 삭제할 수 없습니다."
+            case PresetError.emptyPresetName:
+                "프리셋 이름을 입력해 주세요."
+            case PresetError.duplicatePresetID:
+                "프리셋을 저장하지 못했습니다. 다시 시도해 주세요."
+            default:
+                fallback
+            }
     }
 
     private func refreshFromStore() {

@@ -79,7 +79,9 @@ struct GeneralPane: View {
         panel.prompt = "가져오기"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            model.perform { try model.store.importJSONData(Data(contentsOf: url)) }
+            model.perform(errorMessage: "설정 파일을 가져오지 못했습니다. 파일을 확인한 뒤 다시 시도해 주세요.") {
+                try model.store.importJSONData(Data(contentsOf: url))
+            }
         }
     }
 
@@ -90,7 +92,9 @@ struct GeneralPane: View {
         panel.prompt = "내보내기"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            model.perform { try model.store.exportJSONData().write(to: url, options: .atomic) }
+            model.perform(errorMessage: "설정 파일을 내보내지 못했습니다. 저장 위치를 확인해 주세요.") {
+                try model.store.exportJSONData().write(to: url, options: .atomic)
+            }
         }
     }
 

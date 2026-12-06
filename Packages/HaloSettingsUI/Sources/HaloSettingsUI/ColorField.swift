@@ -16,7 +16,10 @@ struct HexColorDraft {
         self.text = text
         let color = try? HexColor(hex: text)
         isInvalid = color == nil
-        if let color { committedColor = color }
+        let hex = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digitCount = hex.hasPrefix("#") ? hex.count - 1 : hex.count
+        guard let color, digitCount == 6 || digitCount == 8 else { return nil }
+        committedColor = color
         return color
     }
 
@@ -28,8 +31,10 @@ struct HexColorDraft {
         if committedColor != color { replace(with: color) }
     }
 
-    mutating func finishEditing() {
-        if !isInvalid { text = committedColor.hexString }
+    mutating func finishEditing() -> HexColor? {
+        guard let color = try? HexColor(hex: text) else { return nil }
+        replace(with: color)
+        return color
     }
 }
 
@@ -56,7 +61,7 @@ struct ColorField: View {
                         .font(.system(.body, design: .monospaced))
                         .frame(width: 115)
                         .focused($isEditing)
-                        .onSubmit { draft.finishEditing() }
+                        .onSubmit { commit(draft.finishEditing()) }
                 }
                 if draft.isInvalid {
                     Text("유효한 HEX 색상 값을 입력하세요")
@@ -67,7 +72,7 @@ struct ColorField: View {
         }
         .onChange(of: color) { _, color in draft.synchronize(with: color) }
         .onChange(of: isEditing) { _, editing in
-            if !editing { draft.finishEditing() }
+            if !editing { commit(draft.finishEditing()) }
         }
     }
 
@@ -75,10 +80,14 @@ struct ColorField: View {
         Binding {
             draft.text
         } set: { text in
-            guard let parsed = draft.edit(text) else { return }
-            color = parsed
-            draft.synchronize(with: color)
+            commit(draft.edit(text))
         }
+    }
+
+    private func commit(_ parsed: HexColor?) {
+        guard let parsed else { return }
+        color = parsed
+        draft.synchronize(with: color)
     }
 
     private var pickerColor: Binding<Color> {

@@ -52,7 +52,7 @@ struct SettingsModelTests {
         #expect(draft.isInvalid)
         #expect(draft.text == "#zz1234")
         #expect(fixture.store.settings.effects.highlight.color == initialColor)
-        draft.finishEditing()
+        #expect(draft.finishEditing() == nil)
         #expect(draft.text == "#zz1234")
 
         let parsed = draft.edit("#0a84ff80")
@@ -62,8 +62,43 @@ struct SettingsModelTests {
         #expect(!draft.isInvalid)
         #expect(draft.text == "#0a84ff80")
         #expect(fixture.reopenedStore().settings.effects.highlight.color.hexString == "#0A84FF80")
-        draft.finishEditing()
+        #expect(draft.finishEditing() == valid)
         #expect(draft.text == "#0A84FF80")
+    }
+
+    @Test func typingFullHexDoesNotPersistShorthandPrefixes() throws {
+        let fixture = try Fixture()
+        let color = fixture.model.binding(\.effects.highlight.color)
+        let original = try HexColor(hex: "#123456")
+        color.wrappedValue = original
+        var draft = HexColorDraft(color: original)
+
+        for input in ["#F", "#FF", "#FFD", "#FFD4", "#FFD40"] {
+            if let parsed = draft.edit(input) { color.wrappedValue = parsed }
+            #expect(draft.text == input)
+            #expect(fixture.reopenedStore().settings.effects.highlight.color == original)
+        }
+
+        if let parsed = draft.edit("#FFD400") { color.wrappedValue = parsed }
+        #expect(fixture.reopenedStore().settings.effects.highlight.color.hexString == "#FFD400")
+    }
+
+    @Test func shorthandCommitsWhenEditingFinishes() throws {
+        let fixture = try Fixture()
+        let color = fixture.model.binding(\.effects.highlight.color)
+        var draft = HexColorDraft(color: color.wrappedValue)
+        for (input, expanded) in [("#1a2", "#11AA22"), ("bcd8", "#BBCCDD88")] {
+            let previous = color.wrappedValue
+            let preview = draft.edit(input)
+            #expect(preview == nil)
+            #expect(!draft.isInvalid)
+            #expect(fixture.reopenedStore().settings.effects.highlight.color == previous)
+
+            let finished = draft.finishEditing()
+            color.wrappedValue = try #require(finished)
+            #expect(draft.text == expanded)
+            #expect(fixture.reopenedStore().settings.effects.highlight.color.hexString == expanded)
+        }
     }
 
     @Test func pickerAndExternalColorsReplaceStaleHexText() throws {
@@ -121,13 +156,54 @@ struct SettingsModelTests {
         let fixture = try Fixture()
         let initial = fixture.model.settings
         fixture.model.savePreset(name: "  ")
-        #expect(fixture.model.operationError != nil)
+        #expect(fixture.model.operationError == "프리셋 이름을 입력해 주세요.")
         #expect(fixture.model.settings == initial)
         fixture.model.operationError = nil
 
         fixture.model.deletePreset(BuiltInPresetID.recording.rawValue)
-        #expect(fixture.model.operationError != nil)
+        #expect(fixture.model.operationError == "기본 프리셋은 삭제할 수 없습니다.")
         #expect(fixture.store.settings == initial)
+    }
+
+    @Test func builtInPresetCanBeRenamedAndRestored() throws {
+        let fixture = try Fixture()
+        let model = fixture.model
+        let id = BuiltInPresetID.recording
+        model.renamePreset(id.rawValue, name: "녹화 리허설")
+        #expect(fixture.reopenedStore().activePreset?.name == "녹화 리허설")
+        #expect(model.settings.activePreset?.effects == id.defaultPreset.effects)
+
+        model.binding(\.effects.highlight.diameter).wrappedValue = 120
+        model.overwritePreset(id.rawValue)
+        model.resetBuiltInPreset(id)
+        #expect(fixture.reopenedStore().activePreset == id.defaultPreset)
+        #expect(model.settings.effects == id.defaultPreset.effects)
+        #expect(!model.settings.isActivePresetModified)
+    }
+
+    @Test func resettingSettingsUnlocksFutureVersionAndPreservesBackup() throws {
+        let futureSettings = try JSONEncoder().encode(
+            VersionedSettingsEnvelope(schemaVersion: SettingsSchema.currentVersion + 1, settings: .default)
+        )
+        let fixture = try Fixture(storedSettings: futureSettings)
+        let model = fixture.model
+        #expect(model.isWriteProtected)
+
+        model.binding(\.isMasterEnabled).wrappedValue = false
+        #expect(model.operationError == "더 최신 버전에서 저장한 설정은 변경할 수 없습니다. 앱을 업데이트하거나 설정을 재설정해 주세요.")
+
+        model.resetToDefaults()
+        #expect(!model.isWriteProtected)
+        #expect(!fixture.reopenedStore().isWriteBlockedForFutureVersion)
+        #expect(model.settings == .default)
+        #expect(fixture.store.lastBackupKey != nil)
+    }
+
+    @Test func shortcutTopicParticleFollowsTheKeyNamePronunciation() {
+        for (key, particle) in [(kVK_ANSI_A, "는"), (kVK_ANSI_L, "은"), (kVK_ANSI_1, "은"), (kVK_F2, "는")] {
+            let shortcut = HotkeyShortcut(keyCode: UInt32(key), modifiers: [.control, .option])
+            #expect(shortcut.topicParticle == particle)
+        }
     }
 
     @Test func shortcutRecordingRejectsShiftLettersAndConflicts() throws {
@@ -219,8 +295,9 @@ private final class Fixture {
     let hotkeys: HotkeyManager
     let model: SettingsModel
 
-    init() throws {
+    init(storedSettings: Data? = nil) throws {
         defaults = try #require(UserDefaults(suiteName: suite))
+        if let storedSettings { defaults.set(storedSettings, forKey: SettingsStore.defaultStorageKey) }
         store = SettingsStore(userDefaults: defaults)
         backend = TestHotkeyBackend()
         hotkeys = HotkeyManager(backend: backend)
