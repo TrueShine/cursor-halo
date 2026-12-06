@@ -20,7 +20,7 @@ Follow Windows security prompts and your organization's device policy. The insta
 
 ## Windows CI
 
-The `Windows CI and packages` workflow runs on GitHub's x64 `windows-2025` image, which uses **Windows Server 2025**. Image `20261129.346.1` lists Inno Setup 6.7.1, Windows SDK 10.0.26100.0, .NET SDK 10.0.404, and .NET Windows Desktop Runtime 10.0.15, among other versions. CI records the versions actually used and selects the latest installed .NET 10 SDK feature band. The installer reuses Inno Setup on the runner. [GitHub runner image inventory](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md) · [.NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core) · [Inno Setup per-user mode](https://jrsoftware.org/inno-setup/documentation/topic_setup_privilegesrequired.htm)
+The `Windows CI and packages` workflow runs on GitHub's x64 `windows-2025` image, which uses **Windows Server 2025**. CI records the runner image, Inno Setup, Windows SDK, and .NET SDK and Desktop Runtime versions used by each build. It selects the latest installed .NET 10 SDK feature band. The installer reuses Inno Setup on the runner. [GitHub runner image inventory](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md) · [.NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core) · [Inno Setup per-user mode](https://jrsoftware.org/inno-setup/documentation/topic_setup_privilegesrequired.htm)
 
 With both Windows projects present, CI restores and builds the app and the test project, runs the executable test project with `dotnet run`, publishes a self-contained `win-x64` app, and creates the ZIP, installer, and checksum manifest. It launches the extracted and installed app with `--smoke-test`, which must exit successfully within 30 seconds. It verifies the default per-user install location, Start shortcut, uninstall registration, and their removal. The smoke uses process arguments and silent installer flags with no cursor input.
 
@@ -48,7 +48,61 @@ Before publishing, add the exact app commit and use the CI and device evidence t
 | Windows 11 x64 | Pending until the candidate is verified on an approved x64 Windows 11 device. Record OS build, installation and removal as a standard user, launch, and whether the ZIP runs. |
 | Authenticode | CI produces unsigned candidates. Record the signature and timestamp verification of the final app executable and installer. |
 
-Use the temporary CI artifacts to validate the first candidate. The Windows workflow has read-only permissions and retains artifacts for 14 days. When an authorized maintainer publishes, use the separate `windows-vX.Y.Z` tag and attach the three Windows assets under a release marked `--latest=false`. The existing macOS `v*` tags and `releases/latest` download links continue to point to macOS. In the two READMEs, link Windows downloads to the versioned Windows release after publication. [GitHub release creation options](https://cli.github.com/manual/gh_release_create)
+### Observed development verification
+
+The [effects integration run](https://github.com/TrueShine/cursor-halo/actions/runs/47637726647) used app commit `ae1d446016eee7db11cc6872f6b4431d096e50cf` and combined commit `5477df1101b02f9280e7509606f384660c279c0e`. It passed settings and effects tests, the published EXE smoke from both the ZIP and the installed copy, and per-user installation and removal. The desktop test passed monitor bounds, DPI agreement, hit testing through the painted overlay, focus preservation, window teardown, and shortcut re-registration in an isolated GitHub-hosted VM. Its active WTS session was `2`, with `WinSta0\Default` as the thread and input desktop.
+
+The run's diagnostic artifact records Windows Server 2025 Datacenter x64 build 26100, runner image `20261129.326.1`, Inno Setup 6.7.1, .NET SDK 10.0.404, Windows Desktop Runtime 10.0.15, and Windows SDK 10.0.26100.0. Authenticode returned `NotSigned` for the app executable and installer. Keep these observed values with the development run and record the versions and signatures again for the final release candidate.
+
+The [settings UI development run](https://github.com/TrueShine/cursor-halo/actions/runs/47638097742) tested app commit `89092814d05a8898a830073099c548e20e61206e` at combined commit `f972975bbf8b31f2486f61cde715085f13846f28`. The [recovery candidate run](https://github.com/TrueShine/cursor-halo/actions/runs/47638302108) tested app commit `a8b3ac9477b4ea943463ff210c94e765a4666a7d` at combined commit `804fed24644225af36a270de135fe74827022a5e`. Both passed the STA settings UI tests, including concurrent Apply handling, as well as the ZIP and installed EXE smoke, per-user installation and removal, and the isolated desktop test. The recovery candidate also passed the explicit fallback-settings save test.
+
+Each UI run uploaded 22 offscreen PNGs under `settings-ui/` in its diagnostic artifact, with 11 images at 100% and 11 at 150%. The desktop test ran in active session 2 on `WinSta0\Default` on both GitHub-hosted VMs. The recovery run used the same observed image and toolchain listed above, and recorded the app executable and installer as `NotSigned`.
+
+The final release record needs the approved app and package commit, its successful Windows CI run, and the evidence for the shipped files. Record any separate approved Windows 11 x64 standard-user installation, removal, normal GUI and tray launch, and published-signature checks using the device and final binaries actually tested.
+
+### Retrieve and verify release assets
+
+Use a successful push run of `.github/workflows/windows.yml` for the approved final commit on `main` or its exact `windows-vX.Y.Z` tag. Prefer the tag-triggered run, which derives the package version from the tag. The workflow requires read access and retains artifacts for 14 days.
+
+Set `RUN_ID` to the chosen run ID and `RELEASE_COMMIT` to the full approved commit SHA. From Bash with GitHub CLI, `jq`, and `shasum`, verify the remote tag target and run before downloading. Use the version that will appear in the Windows tag.
+
+```bash
+(
+  set -euo pipefail
+  repo=TrueShine/cursor-halo
+  version=0.1.0
+  tag="windows-v$version"
+  run_id=$RUN_ID
+  release_commit=$RELEASE_COMMIT
+
+  remote_commit=$(git ls-remote --exit-code "https://github.com/$repo.git" \
+    "refs/tags/$tag" "refs/tags/$tag^{}" |
+    awk -v ref="refs/tags/$tag" '
+      $2 == ref { object = $1 }
+      $2 == ref "^{}" { peeled = $1 }
+      END { print (peeled ? peeled : object) }')
+  test "$remote_commit" = "$release_commit"
+
+  attempt=$(gh api "repos/$repo/actions/runs/$run_id" |
+    jq -er --arg commit "$release_commit" --arg tag "$tag" '
+      select(.path == ".github/workflows/windows.yml" and .event == "push"
+        and (.head_branch == $tag or .head_branch == "main")
+        and .head_sha == $commit and .status == "completed"
+        and .conclusion == "success") | .run_attempt')
+  artifact="CursorHalo-Windows-$version-x64-run$run_id-attempt$attempt"
+  out=$(mktemp -d)
+  gh run download "$run_id" --repo "$repo" --name "$artifact" --dir "$out"
+
+  stem="CursorHalo-$version-windows-x64"
+  cd "$out"
+  test "$(find . -type f | wc -l | tr -d '[:space:]')" -eq 3
+  shasum -a 256 "$stem.zip" "$stem-setup.exe" | cmp - "$stem.sha256"
+  shasum -a 256 "$stem.zip" "$stem-setup.exe" "$stem.sha256"
+  printf 'Verified files are in %s\n' "$out"
+)
+```
+
+Match the diagnostic artifact's source SHA against the approved release commit and record the run URL and all three hashes. The authorized publisher creates a draft for the existing remote tag with `--draft --verify-tag --latest=false`. Before publishing, compare the three attached files against the recorded hashes. The Windows release keeps `--latest=false` so the existing macOS `v*` releases and `releases/latest` download links continue to point to macOS. Link the Windows release from both READMEs after confirming publication. [GitHub release creation options](https://cli.github.com/manual/gh_release_create)
 
 ### Signing options
 
