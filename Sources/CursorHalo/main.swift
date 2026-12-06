@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         hotkeys.onTrigger = { [weak self] action in self?.perform(action) }
-        // 메인에서 설정을 바꾸면 드래그 추적 중에도 그 틱에 반영한다.
+        // 메인에서 확정한 설정은 같은 틱에 반영한다.
         observation = store.addObserver { [weak self] _ in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { self?.apply() }

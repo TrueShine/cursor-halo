@@ -15,6 +15,7 @@ struct EffectPreviewPanel: View {
 
     var body: some View {
         let sample = EffectPreview(effect: effect, settings: model.previewEffects)
+        let playbackDeadline = startedAt?.addingTimeInterval(sample.playbackDuration)
         VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text("미리보기")
@@ -46,10 +47,10 @@ struct EffectPreviewPanel: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .task(id: startedAt) {
-            guard startedAt != nil else { return }
+        .task(id: playbackDeadline) {
+            guard let playbackDeadline else { return }
             do {
-                try await Task.sleep(for: .seconds(sample.playbackDuration))
+                try await Task.sleep(for: .seconds(max(0, playbackDeadline.timeIntervalSinceNow)))
                 startedAt = nil
             } catch {
                 // Switching tabs or restarting playback cancels this timer.

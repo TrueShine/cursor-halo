@@ -201,6 +201,31 @@ struct SettingsModelTests {
         }
     }
 
+    @Test func previewCanvasRendersEachStagedEffectWithoutSaving() throws {
+        let fixture = try Fixture()
+        let scenarios: [(PreviewEffect, WritableKeyPath<EffectSettings, Double>, ClosedRange<Int>)] = [
+            (.highlight, \.highlight.diameter, 20...120),
+            (.clickRipple, \.clickRipple.maxDiameter, 20...120),
+            (.spotlight, \.spotlight.radius, 60...160),
+            (.trail, \.trail.lineWidth, 1...40),
+        ]
+        for (effect, keyPath, range) in scenarios {
+            let binding = fixture.model.sliderBinding(keyPath)
+            let start = ContinuousClock.now
+            let frames = try [range.lowerBound, range.upperBound].map { value in
+                binding.wrappedValue = Double(value)
+                let sample = EffectPreview(effect: effect, settings: fixture.model.previewEffects)
+                let frame = try #require(ImageRenderer(content: sample.scene().frame(width: 638, height: 96)).cgImage)
+                #expect(frame.width == 638 && frame.height == 96)
+                return try #require(frame.dataProvider?.data) as Data
+            }
+            #expect(frames[0] != frames[1])
+            print("Preview \(effect) offscreen render, two frames: \(start.duration(to: .now)).")
+        }
+        #expect(fixture.store.settings == .default)
+        #expect(fixture.defaults.writes.withLock { $0 } == 0)
+    }
+
     @Test func settingsChangedOutsideWindowRefreshItsBindings() async throws {
         let fixture = try Fixture()
         let (updates, continuation) = AsyncStream<Void>.makeStream()
@@ -514,7 +539,6 @@ private extension NSView {
         if let slider = self as? TicklessEffectSlider { return [slider] }
         return subviews.flatMap(\.effectSliders)
     }
-
 }
 
 @MainActor

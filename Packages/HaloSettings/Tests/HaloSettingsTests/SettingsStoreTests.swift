@@ -108,6 +108,26 @@ struct SettingsStoreTests {
         #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
     }
 
+    @Test func presetSelectedDuringAnEffectCommitSupersedesTheDraft() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(userDefaults: defaults)
+        let draftRevision = store.effectEditingSnapshot.replacementRevision
+        let deliveries = OSAllocatedUnfairLock(initialState: 0)
+        let token = store.addObserver { _ in deliveries.withLock { $0 += 1 } }
+        defer { token.cancel() }
+
+        // Replace the effects between transformation and the store's compare-and-commit.
+        try store.applyEffectEdits(replacementRevision: draftRevision) { effects in
+            #expect(throws: Never.self) { try store.applyPreset(.presentation) }
+            effects.highlight.diameter = 133
+        }
+
+        #expect(store.settings.effects == EffectPreset.presentation.effects)
+        #expect(SettingsStore(userDefaults: defaults).settings == store.settings)
+        #expect(deliveries.withLock { $0 } == 1)
+    }
+
     @Test("Saves and loads settings across store instances via UserDefaults")
     func saveAndLoadRoundTrip() throws {
         let (defaults, suiteName) = makeIsolatedDefaults()
