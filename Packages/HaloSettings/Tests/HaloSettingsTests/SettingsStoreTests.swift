@@ -11,6 +11,75 @@ struct SettingsStoreTests {
         return (defaults, suiteName)
     }
 
+    private final class DefaultsObserver: NSObject {
+        let onChange: () -> Void
+
+        init(onChange: @escaping () -> Void) {
+            self.onChange = onChange
+        }
+
+        override func observeValue(
+            forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?,
+            context: UnsafeMutableRawPointer?
+        ) {
+            onChange()
+        }
+    }
+
+    @Test func savingAnotherKeyFromSynchronousDefaultsObserver() throws {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let outer = SettingsStore(userDefaults: defaults, storageKey: "outer")
+        let inner = SettingsStore(userDefaults: defaults, storageKey: "inner")
+        let expected = try inner.exportJSONData(prettyPrinted: false)
+        var callbackCount = 0
+        let observer = DefaultsObserver {
+            callbackCount += 1
+            #expect(throws: Never.self) { try inner.save() }
+            #expect(defaults.data(forKey: "inner") == expected)
+        }
+        defaults.addObserver(observer, forKeyPath: "outer", options: [.new], context: nil)
+        defer { defaults.removeObserver(observer, forKeyPath: "outer") }
+
+        try outer.save()
+
+        #expect(callbackCount == 1)
+        let outerData = try outer.exportJSONData(prettyPrinted: false)
+        #expect(defaults.data(forKey: "outer") == outerData)
+    }
+
+    @Test func concurrentLiveFlushAndFutureSaveToSameKeyPreserveFutureData() throws {
+        for _ in 0..<20 {
+            let (defaults, suite) = makeIsolatedDefaults()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let sameDomain = try #require(UserDefaults(suiteName: suite))
+            let key = SettingsStore.defaultStorageKey
+            let older = SettingsStore(userDefaults: defaults)
+            let newer = SettingsStore(userDefaults: sameDomain, migrator: SettingsMigrator(targetVersion: 999))
+            let future = try newer.exportJSONData(prettyPrinted: false)
+            let protection = SettingsStoreError.futureVersionProtected(found: 999, supported: SettingsSchema.currentVersion)
+            try older.updateLiveEffects { $0.spotlight.radius = 550 }
+
+            DispatchQueue.concurrentPerform(iterations: 2) { writer in
+                if writer == 0 {
+                    do {
+                        try older.flushPendingChanges()
+                    } catch {
+                        #expect(error as? SettingsStoreError == protection)
+                    }
+                } else {
+                    #expect(throws: Never.self) { try newer.save() }
+                }
+            }
+
+            #expect(defaults.data(forKey: key) == future)
+            if older.isWriteBlockedForFutureVersion {
+                let backupKey = try #require(older.lastBackupKey)
+                #expect(defaults.data(forKey: backupKey) == future)
+            }
+        }
+    }
+
     @Test("Saves and loads settings across store instances via UserDefaults")
     func saveAndLoadRoundTrip() throws {
         let (defaults, suiteName) = makeIsolatedDefaults()

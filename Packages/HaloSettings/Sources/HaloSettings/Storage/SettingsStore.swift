@@ -88,8 +88,9 @@ public final class SettingsStore: @unchecked Sendable {
     private let notificationCenter: NotificationCenter
     private let saveQueue = DispatchQueue(label: "com.trueshine.cursorhalo.settings.save", qos: .utility)
     private let state: OSAllocatedUnfairLock<State>
-    // Serialize the stored-version check and writes across stores sharing a defaults domain.
-    private static let persistenceLock = OSAllocatedUnfairLock(initialState: ())
+    // Serialize the stored-version check and writes across stores. A synchronous defaults
+    // observer can save again on the thread already holding this lock.
+    private static let persistenceLock = NSRecursiveLock()
     private var lastPersistedGeneration: UInt64 = 0
     private let notifyState = OSAllocatedUnfairLock(initialState: NotifyState())
 
@@ -609,7 +610,7 @@ public final class SettingsStore: @unchecked Sendable {
         generation: UInt64,
         checkingStoredVersion: Bool = false
     ) -> FutureVersionGuard? {
-        let future = Self.persistenceLock.withLock { _ -> FutureVersionGuard? in
+        let future = Self.persistenceLock.withLock { () -> FutureVersionGuard? in
             guard generation > lastPersistedGeneration else { return nil }
             if checkingStoredVersion,
                let storedData = userDefaults.data(forKey: storageKey),
@@ -623,8 +624,9 @@ public final class SettingsStore: @unchecked Sendable {
                 )
                 return FutureVersionGuard(found: version, supported: supported)
             }
-            userDefaults.set(data, forKey: storageKey)
+            // Publish the generation before set can invoke an observer that saves a newer one.
             lastPersistedGeneration = generation
+            userDefaults.set(data, forKey: storageKey)
             return nil
         }
         if let future { return future }
