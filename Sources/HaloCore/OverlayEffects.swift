@@ -72,7 +72,32 @@ import QuartzCore
         }
     }
 
+    public func recordLineMovement(to global: CGPoint, time: TimeInterval) {
+        guard settings.trail.isEnabled, settings.trail.style == .line, settings.trail.opacity > 0 else { return }
+        let radius = trailRadius
+        for s in screens {
+            if let point = OverlayGeometry.localPoint(center: global, radius: radius, frame: s.frame) {
+                s.trail.recordLineMovement(point: point, time: time)
+            } else {
+                s.trail.clearCursor()
+            }
+        }
+    }
+
+    public func clearLineCursor() {
+        guard settings.trail.isEnabled, settings.trail.style == .line else { return }
+        screens.forEach { $0.trail.clearCursor() }
+    }
+
     public func move(to global: CGPoint, time: TimeInterval) {
+        move(to: global, time: time, renderSampledLine: false)
+    }
+
+    public func renderMovement(to global: CGPoint, time: TimeInterval) {
+        move(to: global, time: time, renderSampledLine: true)
+    }
+
+    private func move(to global: CGPoint, time: TimeInterval, renderSampledLine: Bool) {
         lastGlobal = global
         let h = settings.highlight.isEnabled, sp = settings.spotlight.isEnabled, tr = settings.trail.isEnabled
         guard h || sp || tr else { return }
@@ -81,7 +106,13 @@ import QuartzCore
             for s in screens {
                 if h { place(s.highlight, global, radius: rh, s.frame, time: time) }
                 if sp { place(s.spotlight, global, radius: rs, s.frame, time: time) }
-                if tr { place(s.trail, global, radius: rt, s.frame, time: time) }
+                if tr {
+                    if renderSampledLine, settings.trail.style == .line {
+                        s.trail.renderRecordedLine()
+                    } else {
+                        place(s.trail, global, radius: rt, s.frame, time: time)
+                    }
+                }
             }
         }
     }

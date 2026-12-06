@@ -23,6 +23,7 @@ import QuartzCore
         didSet {
             guard settings != oldValue else { return }
             applyStyle()
+            if opacity == 0 { pendingLines.removeAll(keepingCapacity: true) }
             if settings.style != oldValue.style {
                 clearCursor()
                 removeMarks()
@@ -37,6 +38,7 @@ import QuartzCore
     private var slots: [Slot] = []
     private var sequence: CGFloat = 0
     private var buffer = TrailPointBuffer()
+    private var pendingLines: [(start: CGPoint, end: CGPoint, time: TimeInterval)] = []
     private var baseColor = CGColor(srgbRed: 1, green: 45/255, blue: 146/255, alpha: 1)
     private var palette: TrailPalette?
     private var palettePeriod: TimeInterval = 1.5
@@ -85,9 +87,29 @@ import QuartzCore
     public func update(point: CGPoint, time: TimeInterval) {
         guard isEnabled, surface.layer.superlayer != nil, opacity > 0,
               let mark = buffer.record(point: point, time: time, interval: interval, lifetime: lifetime) else { return }
-        let isLine = settings.style == .line
-        if isLine, mark.start == nil { return }
+        if settings.style == .line, mark.start == nil { return }
+        drawMark(from: mark.start, to: mark.end, time: time)
+    }
 
+    /// Capture delivered cursor positions separately from the overlay's render cadence.
+    public func recordLineMovement(point: CGPoint, time: TimeInterval) {
+        guard isEnabled, settings.style == .line, surface.layer.superlayer != nil, opacity > 0,
+              let mark = buffer.record(point: point, time: time, interval: interval, lifetime: lifetime,
+                                       sampleFastMotion: true),
+              let start = mark.start else { return }
+        // If rendering stalls, keep the newest segments and bound work on the next frame.
+        if pendingLines.count == 4 { pendingLines.removeFirst() }
+        pendingLines.append((start, mark.end, time))
+    }
+
+    public func renderRecordedLine() {
+        for line in pendingLines {
+            drawMark(from: line.start, to: line.end, time: line.time)
+        }
+        pendingLines.removeAll(keepingCapacity: true)
+    }
+
+    private func drawMark(from start: CGPoint?, to end: CGPoint, time: TimeInterval) {
         let color = palette?.color(at: time.truncatingRemainder(dividingBy: palettePeriod) / palettePeriod)
             ?? baseColor
         guard color.alpha > 0 else { return }
@@ -97,15 +119,16 @@ import QuartzCore
         let layer = slots[index].layer
         let scale = surface.layer.contentsScale
         if layer.contentsScale != scale { layer.contentsScale = scale }
-        if isLine, let start = mark.start {
-            let line = drawLine(on: layer, from: start, to: mark.end, color: color)
+        let isLine = settings.style == .line
+        if isLine, let start {
+            let line = drawLine(on: layer, from: start, to: end, color: color)
             trimOlderLines(overlapping: line, excluding: index, at: now)
             slots[index].line = line
         } else {
-            drawSparkle(on: layer, at: mark.end, color: color)
+            drawSparkle(on: layer, at: end, color: color)
             let angle = time.truncatingRemainder(dividingBy: 1) * 23 * .pi
-            drift.fromValue = mark.end
-            drift.toValue = CGPoint(x: mark.end.x + cos(angle) * size * 2, y: mark.end.y + sin(angle) * size * 2)
+            drift.fromValue = end
+            drift.toValue = CGPoint(x: end.x + cos(angle) * size * 2, y: end.y + sin(angle) * size * 2)
         }
 
         sequence += 1
@@ -242,6 +265,7 @@ import QuartzCore
     }
 
     private func removeMarks() {
+        pendingLines.removeAll(keepingCapacity: true)
         for index in slots.indices {
             slots[index].reusableAt = -.infinity
             slots[index].line = nil

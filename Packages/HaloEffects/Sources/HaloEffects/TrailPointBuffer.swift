@@ -15,7 +15,10 @@ struct TrailPointBuffer {
     private var latestInput: Sample?
     private var lastEmission: Sample?
 
-    mutating func record(point: CGPoint, time: TimeInterval, interval: TimeInterval, lifetime: TimeInterval) -> Mark? {
+    mutating func record(
+        point: CGPoint, time: TimeInterval, interval: TimeInterval, lifetime: TimeInterval,
+        sampleFastMotion: Bool = false
+    ) -> Mark? {
         guard point.isFinite, time.isFinite else { return nil }
         if let latestInput, time < latestInput.time { return nil }
         let moved = latestInput?.point != point
@@ -25,8 +28,14 @@ struct TrailPointBuffer {
         var start: CGPoint?
         if let lastEmission {
             let elapsed = time - lastEmission.time
+            guard elapsed > 0 else { return nil }
             // A sample exactly on the rate boundary can round down after subtraction.
-            guard elapsed > 0, elapsed + max(time.ulp, lastEmission.time.ulp) >= interval else { return nil }
+            let roundedElapsed = elapsed + max(time.ulp, lastEmission.time.ulp)
+            if roundedElapsed < interval {
+                // Admit fast motion up to 125 Hz (8 ms), including common 125/250/500 Hz input rates.
+                guard sampleFastMotion, roundedElapsed >= 0.008,
+                      hypot(point.x - lastEmission.point.x, point.y - lastEmission.point.y) >= 8 else { return nil }
+            }
             if elapsed < lifetime {
                 guard point != lastEmission.point else { return nil }
                 start = lastEmission.point
