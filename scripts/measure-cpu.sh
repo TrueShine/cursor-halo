@@ -284,12 +284,14 @@ int main(int argc, char **argv) {
         double ticks_per_sec = 1e9 / ns_per_tick;
 
         long total_events = (long)llround(duration * hz);
-        long sample_stride = total_events / 5;
+        // 1초(hz회)에 1바퀴를 도는 궤적이므로 1/4바퀴 간격으로 여러 지점을 수집해
+        // 표본 시점이 궤적 주기와 맞물려(aliasing) 같은 좌표만 읽는 문제를 막는다.
+        long sample_stride = (long)llround(hz / 4.0);
         if (sample_stride < 1) sample_stride = 1;
 
-        CGPoint first_sample = current_cursor_location();
-        double min_x = first_sample.x, max_x = first_sample.x;
-        double min_y = first_sample.y, max_y = first_sample.y;
+        int has_sample = 0;
+        double min_x = 0.0, max_x = 0.0;
+        double min_y = 0.0, max_y = 0.0;
 
         uint64_t start = mach_absolute_time();
         double period_ticks = ticks_per_sec / hz;
@@ -303,21 +305,32 @@ int main(int argc, char **argv) {
             uint64_t next_tick = start + (uint64_t)llround((double)(i + 1) * period_ticks);
             mach_wait_until(next_tick);
 
-            if ((i + 1) % sample_stride == 0) {
+            if (i % sample_stride == 0) {
                 CGPoint cur = current_cursor_location();
-                if (cur.x < min_x) min_x = cur.x;
-                if (cur.x > max_x) max_x = cur.x;
-                if (cur.y < min_y) min_y = cur.y;
-                if (cur.y > max_y) max_y = cur.y;
+                if (!has_sample) {
+                    min_x = max_x = cur.x;
+                    min_y = max_y = cur.y;
+                    has_sample = 1;
+                } else {
+                    if (cur.x < min_x) min_x = cur.x;
+                    if (cur.x > max_x) max_x = cur.x;
+                    if (cur.y < min_y) min_y = cur.y;
+                    if (cur.y > max_y) max_y = cur.y;
+                }
             }
         }
 
         uint64_t end = mach_absolute_time();
         CGPoint final_pt = current_cursor_location();
-        if (final_pt.x < min_x) min_x = final_pt.x;
-        if (final_pt.x > max_x) max_x = final_pt.x;
-        if (final_pt.y < min_y) min_y = final_pt.y;
-        if (final_pt.y > max_y) max_y = final_pt.y;
+        if (!has_sample) {
+            min_x = max_x = final_pt.x;
+            min_y = max_y = final_pt.y;
+        } else {
+            if (final_pt.x < min_x) min_x = final_pt.x;
+            if (final_pt.x > max_x) max_x = final_pt.x;
+            if (final_pt.y < min_y) min_y = final_pt.y;
+            if (final_pt.y > max_y) max_y = final_pt.y;
+        }
 
         double spread = hypot(max_x - min_x, max_y - min_y);
         if (spread < 5.0) {
