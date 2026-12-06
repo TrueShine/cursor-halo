@@ -34,6 +34,8 @@ jobs:
   windows:
     runs-on: windows-2025
     timeout-minutes: 25
+    outputs:
+      version: ${{ steps.inputs.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -87,6 +89,10 @@ jobs:
             }
           }
           $allowFixture = $env:GITHUB_REF_TYPE -ne 'tag' -and !$env:APP_SHA -and $env:GITHUB_REF_NAME -notlike 'windows-ci/*'
+          if ('${{ runner.environment }}' -ne 'github-hosted') {
+            throw 'Settings UI evidence requires a GitHub-hosted VM.'
+          }
+          $env:CURSOR_HALO_UI_EVIDENCE = Join-Path $env:RUNNER_TEMP 'cursor-halo-windows/diagnostics/settings-ui'
           ./windows/packaging/Build-Packages.ps1 -SourceRoot $sourceRoot -Version $env:PACKAGE_VERSION `
             -OutputRoot (Join-Path $env:RUNNER_TEMP 'cursor-halo-windows') -AllowFixture:$allowFixture
 
@@ -98,6 +104,112 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Verify and test the isolated Windows desktop
+        shell: pwsh
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          $packageRoot = Join-Path $env:RUNNER_TEMP 'cursor-halo-windows'
+          $diagnostics = Join-Path $packageRoot 'diagnostics'
+          $sessionLog = Join-Path $diagnostics 'desktop-environment.log'
+          $session = (Get-Process -Id $PID).SessionId
+          "Runner=$env:RUNNER_KIND; OS=$env:RUNNER_OS; Arch=$env:RUNNER_ARCH; Image=$env:ImageVersion; Session=$session; UserInteractive=$([Environment]::UserInteractive)" |
+            Tee-Object -FilePath $sessionLog
+          try {
+            if ($env:RUNNER_KIND -ne 'github-hosted' -or $session -eq 0 -or ![Environment]::UserInteractive) {
+              throw 'Desktop smoke blocked: the job must run in an interactive session on a GitHub-hosted VM.'
+            }
+
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          using System.Text;
+
+          public static class ReadOnlyDesktopProbe
+          {
+              [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW", SetLastError = true)]
+              private static extern bool Query(IntPtr server, int session, int info, out IntPtr buffer, out int bytes);
+              [DllImport("wtsapi32.dll")]
+              private static extern void WTSFreeMemory(IntPtr buffer);
+              [DllImport("kernel32.dll")]
+              private static extern uint GetCurrentThreadId();
+              [DllImport("user32.dll")]
+              private static extern IntPtr GetProcessWindowStation();
+              [DllImport("user32.dll")]
+              private static extern IntPtr GetThreadDesktop(uint thread);
+              [DllImport("user32.dll", SetLastError = true)]
+              private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+              [DllImport("user32.dll")]
+              private static extern bool CloseDesktop(IntPtr desktop);
+              [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", CharSet = CharSet.Unicode, SetLastError = true)]
+              private static extern bool GetName(IntPtr handle, int index, StringBuilder name, int bytes, out int needed);
+
+              public static int ConnectionState(int session)
+              {
+                  const int WtsConnectState = 8;
+                  if (!Query(IntPtr.Zero, session, WtsConnectState, out var buffer, out var bytes))
+                      throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot query WTS connection state.");
+                  try
+                  {
+                      if (bytes < sizeof(int))
+                          throw new InvalidOperationException("WTS returned an incomplete connection state.");
+                      return Marshal.ReadInt32(buffer);
+                  }
+                  finally { WTSFreeMemory(buffer); }
+              }
+
+              public static string[] Names()
+              {
+                  const uint DesktopReadObjects = 1;
+                  var input = OpenInputDesktop(0, false, DesktopReadObjects);
+                  if (input == IntPtr.Zero)
+                      throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot open the input desktop for read-only inspection.");
+                  try
+                  {
+                      return new[] { Name(GetProcessWindowStation()), Name(GetThreadDesktop(GetCurrentThreadId())), Name(input) };
+                  }
+                  finally { CloseDesktop(input); }
+              }
+
+              private static string Name(IntPtr handle)
+              {
+                  const int UoiName = 2;
+                  var name = new StringBuilder(256);
+                  if (!GetName(handle, UoiName, name, name.Capacity * sizeof(char), out _))
+                      throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot query the desktop or window-station name.");
+                  return name.ToString();
+              }
+          }
+          '@
+
+            $state = [ReadOnlyDesktopProbe]::ConnectionState($session)
+            "WTS connection state=$state (0=Active)" | Tee-Object -FilePath $sessionLog -Append
+            if ($state -ne 0) { throw 'Desktop smoke blocked: the Windows session is not active.' }
+            $station, $desktop, $inputDesktop = [ReadOnlyDesktopProbe]::Names()
+            "Window station=$station; Thread desktop=$desktop; Input desktop=$inputDesktop" |
+              Tee-Object -FilePath $sessionLog -Append
+            if ($station -ne 'WinSta0' -or $desktop -ne 'Default' -or $desktop -ne $inputDesktop) {
+              throw 'Desktop smoke blocked: the job thread is not on the interactive input desktop.'
+            }
+
+            Push-Location -LiteralPath $packageRoot
+            try {
+              $project = Join-Path $env:GITHUB_WORKSPACE 'windows/CursorHalo.Windows.Tests/CursorHalo.Windows.Tests.csproj'
+              dotnet run --project $project -c Release --no-build --no-restore -- --desktop-smoke 2>&1 |
+                Tee-Object -FilePath (Join-Path $diagnostics 'desktop-smoke.log')
+              $probe = Join-Path $env:GITHUB_WORKSPACE 'windows/packaging/diagnostics/RawInputProbe.csproj'
+              $publishedAppAssembly = Join-Path $packageRoot 'publish/CursorHalo.Windows.dll'
+              dotnet run --project $probe -c Release "-p:PublishedAppAssembly=$publishedAppAssembly" 2>&1 |
+                Tee-Object -FilePath (Join-Path $diagnostics 'raw-input-passive.log')
+            } finally {
+              Pop-Location
+            }
+          } catch {
+            "Desktop smoke error: $_" | Tee-Object -FilePath $sessionLog -Append
+            throw
+          }
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -105,3 +217,71 @@ jobs:
           path: ${{ runner.temp }}/cursor-halo-windows/diagnostics/
           if-no-files-found: ignore
           retention-days: 14
+
+  arm-portable:
+    name: Windows 11 ARM64 x64 emulation smoke (portable)
+    needs: windows
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: CursorHalo-Windows-${{ needs.windows.outputs.version }}-x64-run${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cursor-halo-arm-artifact
+
+      - name: Verify and run the same x64 ZIP under emulation
+        shell: pwsh
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+          PACKAGE_VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $os = Get-CimInstance -ClassName Win32_OperatingSystem
+          "Runner=$env:RUNNER_KIND; OS=$($os.Caption); Build=$($os.BuildNumber); Image=$env:ImageVersion; RunnerArch=$env:RUNNER_ARCH; OSArch=$arch"
+          if ($env:RUNNER_KIND -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'ARM64' -or $arch -ne 'Arm64' -or $os.Caption -notmatch 'Windows 11') {
+            throw 'The emulation smoke requires a GitHub-hosted Windows 11 ARM64 VM.'
+          }
+
+          $artifact = Join-Path $env:RUNNER_TEMP 'cursor-halo-arm-artifact'
+          $stem = "CursorHalo-$env:PACKAGE_VERSION-windows-x64"
+          $zipName = "$stem.zip"
+          $zip = Join-Path $artifact $zipName
+          $manifest = Get-Content -LiteralPath (Join-Path $artifact "$stem.sha256")
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($manifest -cnotcontains "$zipHash  $zipName") {
+            throw 'The downloaded ZIP does not match the x64 package checksum.'
+          }
+          "Verified ZIP SHA-256=$zipHash"
+          $destination = Join-Path $env:RUNNER_TEMP 'cursor-halo-arm-portable'
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $destination)
+
+          $exe = Join-Path $destination 'CursorHalo.Windows.exe'
+          $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+          try {
+            $reader.BaseStream.Position = 0x3c
+            $reader.BaseStream.Position = $reader.ReadInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+              throw 'The portable executable does not have an x64 PE header.'
+            }
+          } finally {
+            $reader.Dispose()
+          }
+
+          $stdout = Join-Path $destination 'smoke.stdout.log'
+          $stderr = Join-Path $destination 'smoke.stderr.log'
+          $process = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -WorkingDirectory $destination `
+              -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          try {
+            if (!$process.WaitForExit(60000)) {
+              $process.Kill($true)
+              throw 'The x64 portable smoke timed out under ARM64 emulation.'
+            }
+            Get-Content -LiteralPath $stdout, $stderr
+            if ($process.ExitCode -ne 0) {
+              throw "The x64 portable smoke exited with code $($process.ExitCode) under ARM64 emulation."
+            }
+            'The same x64 portable ZIP passed --smoke-test under Windows 11 ARM64 emulation.'
+          } finally {
+            $process.Dispose()
+          }
