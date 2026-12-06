@@ -37,9 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var monitors: [Any] = []
     var hotkeyErrors: [HotkeyAction: HotkeyError] = [:]
     var shownTarget: DisplayTargetMode?
-    /// 표시 프레임마다 최신 이동 한 건만 반영한다. 움직임이 멈추면 다음 틱에 스스로 멈춰 정지 CPU 0.
-    var frameLink: CADisplayLink?
+    /// 이동은 표시 프레임 간격에 최신 한 건만 반영한다. 간격 안에 몰린 이동만 미뤘다가 한 번 처리하고,
+    /// 상시 타이머·디스플레이 링크를 두지 않아 정지 CPU 0 을 지킨다.
+    var frameInterval: CFTimeInterval = 1.0 / 60
+    var lastMoveAt: CFTimeInterval = 0
     var pendingMove: CGPoint?
+    var flushScheduled = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
         statusItem.button?.image = NSImage(systemSymbolName: "circle.circle", accessibilityDescription: "Cursor Halo")
@@ -107,8 +110,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func tearDownWindows() {
-        frameLink?.invalidate()
-        frameLink = nil
         pendingMove = nil
         effects?.detach()
         effects = nil
@@ -126,19 +127,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         effects = OverlayEffects(frames: windows.map(\.frame), layers: windows.map { $0.contentView!.layer! },
                                  settings: store.settings.effects)
         windows.forEach { $0.orderFrontRegardless() }
-        if let view = windows.first?.contentView {
-            let link = view.displayLink(target: self, selector: #selector(frameTick(_:)))
-            link.isPaused = true
-            link.add(to: .main, forMode: .common)
-            frameLink = link
-        }
+        // 가장 빠른 화면 기준. 입력 타이밍 흔들림으로 제때 온 이동까지 미루지 않게 20 % 여유를 둔다.
+        let fps = windows.compactMap { $0.screen?.maximumFramesPerSecond }.max() ?? 60
+        frameInterval = 0.8 / Double(max(fps, 1))
         handle(nil)
     }
 
-    @objc func frameTick(_ link: CADisplayLink) {
-        guard let p = pendingMove else { link.isPaused = true; return }
+    func applyMove(_ global: CGPoint) {
         pendingMove = nil
-        effects?.move(to: p, time: CACurrentMediaTime())
+        lastMoveAt = CACurrentMediaTime()
+        effects?.move(to: global, time: lastMoveAt)
     }
 
     /// 위치는 이벤트 자체에서 읽는다 (콜백 시점의 커서 위치가 아니라 클릭이 일어난 곳).
@@ -153,15 +151,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .rightMouseDown?: button = .right
         case nil: button = nil
         default:
-            // 이동은 다음 표시 프레임에 최신 것 하나만. 프레임 링크가 없으면 바로 반영.
-            guard let frameLink else { return effects.move(to: global, time: CACurrentMediaTime()) }
+            let wait = lastMoveAt + frameInterval - CACurrentMediaTime()
+            guard wait > 0 else { return applyMove(global) }
+            // 같은 프레임 간격 안에 또 온 이동: 최신 좌표만 남기고 간격이 끝날 때 한 번 반영.
             pendingMove = global
-            frameLink.isPaused = false
+            if !flushScheduled {
+                flushScheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.flushScheduled = false
+                        if let p = self.pendingMove { self.applyMove(p) }
+                    }
+                }
+            }
             return
         }
-        // 클릭(과 시작·메뉴 닫힘 같은 위치 맞춤)은 기다리지 않고 바로 반영한다.
-        pendingMove = nil
-        effects.move(to: global, time: CACurrentMediaTime())
+        // 클릭(과 시작·메뉴 닫힘 같은 위치 맞춤)은 기다리지 않고 바로 반영한다. 대기 중 이동은 버린다.
+        applyMove(global)
         if let button { effects.click(button, at: global) }
     }
 
