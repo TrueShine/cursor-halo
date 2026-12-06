@@ -24,6 +24,11 @@ import QuartzCore
     private var settings = EffectSettings.default
     /// 마지막으로 받은 커서 전역 좌표. 정지 중 크기·반경이 바뀌면 이 좌표로 걸치는 화면을 다시 계산한다.
     private var lastGlobal: CGPoint?
+    private var lastLineInputTime = -Double.infinity
+
+    public var isLineMovementEnabled: Bool {
+        settings.trail.isEnabled && settings.trail.style == .line && settings.trail.opacity > 0
+    }
 
     /// frames[i] 는 전역 AppKit 좌표의 화면 프레임, layers[i] 는 그 화면 오버레이 창의 루트 레이어.
     public init(frames: [CGRect], layers: [CALayer], settings: EffectSettings) {
@@ -37,7 +42,11 @@ import QuartzCore
     }
 
     private func apply(_ settings: EffectSettings, previous: EffectSettings?) {
+        let wasRecordingLine = isLineMovementEnabled
         self.settings = settings
+        if wasRecordingLine, !isLineMovementEnabled {
+            screens.forEach { $0.trail.discardRecordedLine() }
+        }
         let highlight = previous?.highlight == settings.highlight ? nil : HaloEffects.HighlightSettings(settings.highlight)
         let ripple = previous?.clickRipple == settings.clickRipple ? nil : HaloEffects.ClickRippleSettings(settings.clickRipple)
         let spotlight = previous?.spotlight == settings.spotlight ? nil : HaloEffects.SpotlightSettings(settings.spotlight)
@@ -73,7 +82,9 @@ import QuartzCore
     }
 
     public func recordLineMovement(to global: CGPoint, time: TimeInterval) {
-        guard settings.trail.isEnabled, settings.trail.style == .line, settings.trail.opacity > 0 else { return }
+        guard isLineMovementEnabled, global.x.isFinite, global.y.isFinite, time.isFinite,
+              time >= lastLineInputTime else { return }
+        lastLineInputTime = time
         let radius = trailRadius
         for s in screens {
             if let point = OverlayGeometry.localPoint(center: global, radius: radius, frame: s.frame) {
@@ -84,37 +95,55 @@ import QuartzCore
         }
     }
 
-    public func clearLineCursor() {
-        guard settings.trail.isEnabled, settings.trail.style == .line else { return }
-        screens.forEach { $0.trail.clearCursor() }
+    public func clearLineCursor(at time: TimeInterval? = nil) {
+        guard settings.trail.style == .line else { return }
+        if let time, time.isFinite { lastLineInputTime = max(lastLineInputTime, time) }
+        screens.forEach { $0.trail.discardRecordedLine() }
     }
 
     public func move(to global: CGPoint, time: TimeInterval) {
-        move(to: global, time: time, renderSampledLine: false)
+        move(to: global, time: time, lineTime: nil)
     }
 
-    public func renderMovement(to global: CGPoint, time: TimeInterval) {
-        move(to: global, time: time, renderSampledLine: true)
+    @discardableResult
+    public func renderMovement(to global: CGPoint, time: TimeInterval, lineTime: TimeInterval? = nil) -> TimeInterval? {
+        // The app supplies event-clock time separately from Core Animation media time.
+        move(to: global, time: time, lineTime: lineTime ?? time)
     }
 
-    private func move(to global: CGPoint, time: TimeInterval, renderSampledLine: Bool) {
+    public func renderLineMovement(at time: TimeInterval) -> TimeInterval? {
+        guard isLineMovementEnabled, time.isFinite else { return nil }
+        return batched { flushLineMovement(at: time) }
+    }
+
+    @discardableResult
+    private func move(to global: CGPoint, time: TimeInterval, lineTime: TimeInterval?) -> TimeInterval? {
         lastGlobal = global
         let h = settings.highlight.isEnabled, sp = settings.spotlight.isEnabled, tr = settings.trail.isEnabled
-        guard h || sp || tr else { return }
+        guard h || sp || tr else { return nil }
         let rh = highlightRadius, rs = spotlightRadius, rt = trailRadius
-        batched {
+        return batched {
             for s in screens {
                 if h { place(s.highlight, global, radius: rh, s.frame, time: time) }
                 if sp { place(s.spotlight, global, radius: rs, s.frame, time: time) }
-                if tr {
-                    if renderSampledLine, settings.trail.style == .line {
-                        s.trail.renderRecordedLine()
-                    } else {
-                        place(s.trail, global, radius: rt, s.frame, time: time)
-                    }
+                if tr, lineTime == nil || settings.trail.style != .line {
+                    place(s.trail, global, radius: rt, s.frame, time: time)
                 }
             }
+            guard let lineTime, lineTime.isFinite, isLineMovementEnabled else { return nil }
+            return flushLineMovement(at: lineTime)
         }
+    }
+
+    private func flushLineMovement(at time: TimeInterval) -> TimeInterval? {
+        var deadline: TimeInterval?
+        for s in screens {
+            if let next = s.trail.renderRecordedLine(at: time) {
+                // One trailing frame can finish every screen, even if their sampling deadlines differ.
+                deadline = max(deadline ?? next, next)
+            }
+        }
+        return deadline
     }
 
     public func click(_ button: CursorButton, at global: CGPoint) {
@@ -148,10 +177,10 @@ import QuartzCore
     }
 
     /// 렌더러마다 여는 트랜잭션을 바깥 하나로 묶어 입력 한 건당 렌더 서버 커밋을 한 번으로 줄인다.
-    private func batched(_ body: () -> Void) {
+    private func batched<Result>(_ body: () -> Result) -> Result {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        body()
-        CATransaction.commit()
+        defer { CATransaction.commit() }
+        return body()
     }
 }
