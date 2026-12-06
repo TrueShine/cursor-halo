@@ -63,6 +63,38 @@ public struct EffectPreset: Identifiable, Codable, Equatable, Hashable, Sendable
         self.associatedBundleIDs = associatedBundleIDs
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, name, isBuiltIn, effects, associatedBundleIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawID = try container.decode(String.self, forKey: .id)
+        let rawName = try container.decode(String.self, forKey: .name)
+        let trimmedID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty, !trimmedName.isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .id,
+                in: container,
+                debugDescription: "EffectPreset requires non-empty id and name."
+            )
+        }
+        self.id = trimmedID
+        self.name = trimmedName
+        self.isBuiltIn = container.decodeLossy(
+            Bool.self,
+            forKey: .isBuiltIn,
+            default: BuiltInPresetID(rawValue: trimmedID) != nil
+        )
+        self.effects = container.decodeLossy(EffectSettings.self, forKey: .effects, default: .default).clamped()
+        self.associatedBundleIDs = container.decodeLossy(
+            [String].self,
+            forKey: .associatedBundleIDs,
+            default: []
+        )
+    }
+
     // MARK: - Built-in Defaults (docs/PLAN.md Section 2-3)
 
     /// 녹화용 프리셋: 하이라이트 56pt 노랑 35%, 클릭 물결 120pt 0.5초, 스포트라이트/트레일/정지 페이드 끔.

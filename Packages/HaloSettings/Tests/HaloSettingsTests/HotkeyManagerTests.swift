@@ -1,59 +1,52 @@
 import Carbon.HIToolbox
 import Foundation
-import os
 import Testing
 @testable import HaloSettings
 
-private final class MockHotkeyBackend: HotkeyBackend, @unchecked Sendable {
+@MainActor
+private final class MockHotkeyBackend: HotkeyBackend {
     struct Entry: Equatable {
         let identifier: UInt32
         let keyCode: UInt32
         let carbonModifiers: UInt32
     }
 
-    private struct State {
-        var callback: (@Sendable (UInt32) -> Void)?
-        var nextHandleID: UInt64 = 1
-        var entries: [HotkeyRegistrationHandle: Entry] = [:]
-        var blockedCombos: Set<String> = []
-        var failInstallWithStatus: OSStatus?
-        var failRegisterWithStatus: OSStatus?
-    }
-
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private var callback: (@MainActor (UInt32) -> Void)?
+    private var nextHandleID: UInt64 = 1
+    private var entries: [HotkeyRegistrationHandle: Entry] = [:]
+    private var blockedCombos: Set<String> = []
+    private var failInstallWithStatus: OSStatus?
+    private var failRegisterWithStatus: OSStatus?
 
     func blockCombo(keyCode: UInt32, carbonModifiers: UInt32) {
-        state.withLock { _ = $0.blockedCombos.insert("\(keyCode):\(carbonModifiers)") }
+        blockedCombos.insert("\(keyCode):\(carbonModifiers)")
     }
 
     func setInstallFailure(_ status: OSStatus?) {
-        state.withLock { $0.failInstallWithStatus = status }
+        failInstallWithStatus = status
     }
 
     func setRegisterFailure(_ status: OSStatus?) {
-        state.withLock { $0.failRegisterWithStatus = status }
+        failRegisterWithStatus = status
     }
 
     func simulateHotKeyPress(identifier: UInt32) {
-        let callback = state.withLock { $0.callback }
         callback?(identifier)
     }
 
     var activeRegistrationCount: Int {
-        state.withLock { $0.entries.count }
+        entries.count
     }
 
-    func installEventHandler(_ onHotKeyPressed: @escaping @Sendable (UInt32) -> Void) throws {
-        try state.withLock { current in
-            if let status = current.failInstallWithStatus {
-                throw HotkeyBackendError.osError(status: status)
-            }
-            current.callback = onHotKeyPressed
+    func installEventHandler(_ onHotKeyPressed: @escaping @MainActor (UInt32) -> Void) throws {
+        if let status = failInstallWithStatus {
+            throw HotkeyBackendError.osError(status: status)
         }
+        callback = onHotKeyPressed
     }
 
     func removeEventHandler() {
-        state.withLock { $0.callback = nil }
+        callback = nil
     }
 
     func register(
@@ -61,43 +54,42 @@ private final class MockHotkeyBackend: HotkeyBackend, @unchecked Sendable {
         keyCode: UInt32,
         carbonModifiers: UInt32
     ) throws -> HotkeyRegistrationHandle {
-        try state.withLock { current in
-            if let status = current.failRegisterWithStatus {
-                throw HotkeyBackendError.osError(status: status)
-            }
-            let key = "\(keyCode):\(carbonModifiers)"
-            if current.blockedCombos.contains(key) {
-                throw HotkeyBackendError.conflict(status: OSStatus(eventHotKeyExistsErr))
-            }
-            if current.entries.values.contains(where: { $0.keyCode == keyCode && $0.carbonModifiers == carbonModifiers }) {
-                throw HotkeyBackendError.conflict(status: OSStatus(eventHotKeyExistsErr))
-            }
-            let handle = HotkeyRegistrationHandle(rawID: current.nextHandleID)
-            current.nextHandleID += 1
-            current.entries[handle] = Entry(
-                identifier: identifier,
-                keyCode: keyCode,
-                carbonModifiers: carbonModifiers
-            )
-            return handle
+        if let status = failRegisterWithStatus {
+            throw HotkeyBackendError.osError(status: status)
         }
+        let key = "\(keyCode):\(carbonModifiers)"
+        if blockedCombos.contains(key) {
+            throw HotkeyBackendError.conflict(status: OSStatus(eventHotKeyExistsErr))
+        }
+        if entries.values.contains(where: { $0.keyCode == keyCode && $0.carbonModifiers == carbonModifiers }) {
+            throw HotkeyBackendError.conflict(status: OSStatus(eventHotKeyExistsErr))
+        }
+        let handle = HotkeyRegistrationHandle(rawID: nextHandleID)
+        nextHandleID += 1
+        entries[handle] = Entry(
+            identifier: identifier,
+            keyCode: keyCode,
+            carbonModifiers: carbonModifiers
+        )
+        return handle
     }
 
     func unregister(_ handle: HotkeyRegistrationHandle) {
-        state.withLock { _ = $0.entries.removeValue(forKey: handle) }
+        entries.removeValue(forKey: handle)
     }
 }
 
 @Suite("HotkeyManager Tests")
+@MainActor
 struct HotkeyManagerTests {
     @Test("Registers all default shortcuts from docs/PLAN.md and dispatches events")
     func registersDefaultsAndDispatches() {
         let backend = MockHotkeyBackend()
         let manager = HotkeyManager(backend: backend)
 
-        let triggered = OSAllocatedUnfairLock(initialState: [HotkeyAction]())
+        var triggered: [HotkeyAction] = []
         manager.onTrigger = { action in
-            triggered.withLock { $0.append(action) }
+            triggered.append(action)
         }
 
         let errors = manager.registerDefaults()
@@ -108,11 +100,11 @@ struct HotkeyManagerTests {
         backend.simulateHotKeyPress(identifier: HotkeyAction.toggleSpotlight.carbonIdentifier)
         backend.simulateHotKeyPress(identifier: HotkeyAction.presetPresentation.carbonIdentifier)
 
-        #expect(triggered.withLock { $0 } == [.toggleSpotlight, .presetPresentation])
+        #expect(triggered == [.toggleSpotlight, .presetPresentation])
 
         manager.unregister(.toggleSpotlight)
         backend.simulateHotKeyPress(identifier: HotkeyAction.toggleSpotlight.carbonIdentifier)
-        #expect(triggered.withLock { $0 } == [.toggleSpotlight, .presetPresentation])
+        #expect(triggered == [.toggleSpotlight, .presetPresentation])
 
         manager.unregisterAll()
         #expect(backend.activeRegistrationCount == 0)
@@ -159,7 +151,7 @@ struct HotkeyManagerTests {
         #expect(backend.activeRegistrationCount == 1)
     }
 
-    @Test("apply(bindings:) swaps shortcuts cleanly and isolates per-action conflicts")
+    @Test("apply(bindings:) swaps shortcuts cleanly, isolates per-action conflicts, and preserves failed action's previous shortcut")
     func applySwapsAndIsolatesConflicts() {
         let backend = MockHotkeyBackend()
         let manager = HotkeyManager(backend: backend)
@@ -186,6 +178,8 @@ struct HotkeyManagerTests {
         #expect(manager.registeredShortcut(for: .toggleMaster) == HotkeyAction.toggleHighlight.defaultShortcut)
         #expect(manager.registeredShortcut(for: .toggleHighlight) == HotkeyAction.toggleMaster.defaultShortcut)
         #expect(manager.registeredShortcut(for: .toggleTrail) == nil)
+        // toggleSpotlight keeps its previous working default shortcut!
+        #expect(manager.registeredShortcut(for: .toggleSpotlight) == HotkeyAction.toggleSpotlight.defaultShortcut)
     }
 
     @Test("apply(bindings:) reports duplicate shortcut within the same bindings map")
@@ -209,7 +203,7 @@ struct HotkeyManagerTests {
         #expect(manager.registeredShortcut(for: .toggleHighlight) == nil)
     }
 
-    @Test("Requires at least one modifier for non-function keys, but allows unmodified function keys")
+    @Test("Requires primary modifier (⌃/⌥/⌘) for non-function keys, but allows unmodified or Shift+function keys")
     func validatesModifierRequirement() throws {
         let backend = MockHotkeyBackend()
         let manager = HotkeyManager(backend: backend)
@@ -219,9 +213,22 @@ struct HotkeyManagerTests {
             try manager.register(bareA, for: .toggleMaster)
         }
 
+        let shiftA = HotkeyShortcut(keyCode: UInt32(kVK_ANSI_A), modifiers: [.shift])
+        #expect(throws: HotkeyError.modifierRequired(action: .toggleMaster, shortcut: shiftA)) {
+            try manager.register(shiftA, for: .toggleMaster)
+        }
+
+        let ctrlShiftA = HotkeyShortcut(keyCode: UInt32(kVK_ANSI_A), modifiers: [.control, .shift])
+        try manager.register(ctrlShiftA, for: .toggleMaster)
+        #expect(manager.registeredShortcut(for: .toggleMaster) == ctrlShiftA)
+
         let bareF5 = HotkeyShortcut(keyCode: UInt32(kVK_F5), modifiers: [])
-        try manager.register(bareF5, for: .toggleMaster)
-        #expect(manager.registeredShortcut(for: .toggleMaster) == bareF5)
+        try manager.register(bareF5, for: .toggleHighlight)
+        #expect(manager.registeredShortcut(for: .toggleHighlight) == bareF5)
+
+        let shiftF5 = HotkeyShortcut(keyCode: UInt32(kVK_F5), modifiers: [.shift])
+        try manager.register(shiftF5, for: .toggleSpotlight)
+        #expect(manager.registeredShortcut(for: .toggleSpotlight) == shiftF5)
     }
 
     @Test("Surfaces event handler installation failure")

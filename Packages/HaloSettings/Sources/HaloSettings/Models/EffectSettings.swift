@@ -27,17 +27,28 @@ public struct HighlightSettings: Codable, Equatable, Hashable, Sendable {
             self.fadeDurationSeconds = fadeDurationSeconds
         }
 
-        public func clamped() -> IdleFade {
-            IdleFade(
-                isEnabled: isEnabled,
-                delaySeconds: Self.clamp(delaySeconds, to: Self.delayRange),
-                fadeDurationSeconds: Self.clamp(fadeDurationSeconds, to: Self.fadeDurationRange)
+        private enum CodingKeys: String, CodingKey {
+            case isEnabled, delaySeconds, fadeDurationSeconds
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let defaults = IdleFade()
+            self.isEnabled = container.decodeLossy(Bool.self, forKey: .isEnabled, default: defaults.isEnabled)
+            self.delaySeconds = container.decodeLossy(Double.self, forKey: .delaySeconds, default: defaults.delaySeconds)
+            self.fadeDurationSeconds = container.decodeLossy(
+                Double.self,
+                forKey: .fadeDurationSeconds,
+                default: defaults.fadeDurationSeconds
             )
         }
 
-        private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
-            guard value.isFinite else { return range.lowerBound }
-            return min(max(value, range.lowerBound), range.upperBound)
+        public func clamped() -> IdleFade {
+            IdleFade(
+                isEnabled: isEnabled,
+                delaySeconds: clampDouble(delaySeconds, to: Self.delayRange),
+                fadeDurationSeconds: clampDouble(fadeDurationSeconds, to: Self.fadeDurationRange)
+            )
         }
     }
 
@@ -71,6 +82,22 @@ public struct HighlightSettings: Codable, Equatable, Hashable, Sendable {
         self.color = color
         self.opacity = opacity
         self.idleFade = idleFade
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, shape, diameter, ringLineWidth, color, opacity, idleFade
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = HighlightSettings.default
+        self.isEnabled = container.decodeLossy(Bool.self, forKey: .isEnabled, default: defaults.isEnabled)
+        self.shape = container.decodeLossy(Shape.self, forKey: .shape, default: defaults.shape)
+        self.diameter = container.decodeLossy(Double.self, forKey: .diameter, default: defaults.diameter)
+        self.ringLineWidth = container.decodeLossy(Double.self, forKey: .ringLineWidth, default: defaults.ringLineWidth)
+        self.color = container.decodeLossy(HexColor.self, forKey: .color, default: defaults.color)
+        self.opacity = container.decodeLossy(Double.self, forKey: .opacity, default: defaults.opacity)
+        self.idleFade = container.decodeLossy(IdleFade.self, forKey: .idleFade, default: defaults.idleFade)
     }
 
     public func clamped() -> HighlightSettings {
@@ -124,6 +151,36 @@ public struct ClickRippleSettings: Codable, Equatable, Hashable, Sendable {
         self.opacity = opacity
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, leftClickColor, rightClickColor, isRainbow
+        case maxDiameter, durationSeconds, lineWidth, opacity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = ClickRippleSettings.default
+        self.isEnabled = container.decodeLossy(Bool.self, forKey: .isEnabled, default: defaults.isEnabled)
+        self.leftClickColor = container.decodeLossy(
+            HexColor.self,
+            forKey: .leftClickColor,
+            default: defaults.leftClickColor
+        )
+        self.rightClickColor = container.decodeLossy(
+            HexColor.self,
+            forKey: .rightClickColor,
+            default: defaults.rightClickColor
+        )
+        self.isRainbow = container.decodeLossy(Bool.self, forKey: .isRainbow, default: defaults.isRainbow)
+        self.maxDiameter = container.decodeLossy(Double.self, forKey: .maxDiameter, default: defaults.maxDiameter)
+        self.durationSeconds = container.decodeLossy(
+            Double.self,
+            forKey: .durationSeconds,
+            default: defaults.durationSeconds
+        )
+        self.lineWidth = container.decodeLossy(Double.self, forKey: .lineWidth, default: defaults.lineWidth)
+        self.opacity = container.decodeLossy(Double.self, forKey: .opacity, default: defaults.opacity)
+    }
+
     public func clamped() -> ClickRippleSettings {
         ClickRippleSettings(
             isEnabled: isEnabled,
@@ -168,6 +225,25 @@ public struct SpotlightSettings: Codable, Equatable, Hashable, Sendable {
         self.edgeSoftness = edgeSoftness
         self.dimColor = dimColor
         self.fadeDurationSeconds = fadeDurationSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, radius, dimOpacity, edgeSoftness, dimColor, fadeDurationSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = SpotlightSettings.default
+        self.isEnabled = container.decodeLossy(Bool.self, forKey: .isEnabled, default: defaults.isEnabled)
+        self.radius = container.decodeLossy(Double.self, forKey: .radius, default: defaults.radius)
+        self.dimOpacity = container.decodeLossy(Double.self, forKey: .dimOpacity, default: defaults.dimOpacity)
+        self.edgeSoftness = container.decodeLossy(Double.self, forKey: .edgeSoftness, default: defaults.edgeSoftness)
+        self.dimColor = container.decodeLossy(HexColor.self, forKey: .dimColor, default: defaults.dimColor)
+        self.fadeDurationSeconds = container.decodeLossy(
+            Double.self,
+            forKey: .fadeDurationSeconds,
+            default: defaults.fadeDurationSeconds
+        )
     }
 
     public func clamped() -> SpotlightSettings {
@@ -230,6 +306,33 @@ public struct TrailSettings: Codable, Equatable, Hashable, Sendable {
         self.opacity = opacity
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled, style, color, isRainbow
+        case lineWidth, particleSize, lifetimeSeconds, particleBirthRate, opacity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = TrailSettings.default
+        self.isEnabled = container.decodeLossy(Bool.self, forKey: .isEnabled, default: defaults.isEnabled)
+        self.style = container.decodeLossy(Style.self, forKey: .style, default: defaults.style)
+        self.color = container.decodeLossy(HexColor.self, forKey: .color, default: defaults.color)
+        self.isRainbow = container.decodeLossy(Bool.self, forKey: .isRainbow, default: defaults.isRainbow)
+        self.lineWidth = container.decodeLossy(Double.self, forKey: .lineWidth, default: defaults.lineWidth)
+        self.particleSize = container.decodeLossy(Double.self, forKey: .particleSize, default: defaults.particleSize)
+        self.lifetimeSeconds = container.decodeLossy(
+            Double.self,
+            forKey: .lifetimeSeconds,
+            default: defaults.lifetimeSeconds
+        )
+        self.particleBirthRate = container.decodeLossy(
+            Double.self,
+            forKey: .particleBirthRate,
+            default: defaults.particleBirthRate
+        )
+        self.opacity = container.decodeLossy(Double.self, forKey: .opacity, default: defaults.opacity)
+    }
+
     public func clamped() -> TrailSettings {
         TrailSettings(
             isEnabled: isEnabled,
@@ -266,6 +369,18 @@ public struct EffectSettings: Codable, Equatable, Hashable, Sendable {
         self.trail = trail
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case highlight, clickRipple, spotlight, trail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.highlight = container.decodeLossy(HighlightSettings.self, forKey: .highlight, default: .default)
+        self.clickRipple = container.decodeLossy(ClickRippleSettings.self, forKey: .clickRipple, default: .default)
+        self.spotlight = container.decodeLossy(SpotlightSettings.self, forKey: .spotlight, default: .default)
+        self.trail = container.decodeLossy(TrailSettings.self, forKey: .trail, default: .default)
+    }
+
     public func clamped() -> EffectSettings {
         EffectSettings(
             highlight: highlight.clamped(),
@@ -276,7 +391,29 @@ public struct EffectSettings: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+// MARK: - Internal Decoding & Clamping Helpers
+
 private func clampDouble(_ value: Double, to range: ClosedRange<Double>) -> Double {
     guard value.isFinite else { return range.lowerBound }
     return min(max(value, range.lowerBound), range.upperBound)
+}
+
+struct LossyDecodable<Element: Decodable>: Decodable {
+    let value: Element?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        self.value = try? container.decode(Element.self)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decodeLossy<T: Decodable>(
+        _ type: T.Type,
+        forKey key: Key,
+        default defaultValue: @autoclosure () -> T
+    ) -> T {
+        guard contains(key) else { return defaultValue() }
+        return (try? decodeIfPresent(type, forKey: key)) ?? defaultValue()
+    }
 }

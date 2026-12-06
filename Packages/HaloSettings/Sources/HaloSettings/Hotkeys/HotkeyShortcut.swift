@@ -94,6 +94,14 @@ public struct HotkeyModifiers: OptionSet, Codable, Hashable, Sendable {
     public static let shift   = HotkeyModifiers(rawValue: 1 << 2)
     public static let command = HotkeyModifiers(rawValue: 1 << 3)
 
+    /// Primary command modifiers (`⌃`, `⌥`, `⌘`) required for global non-function key shortcuts.
+    public static let primaryModifiers: HotkeyModifiers = [.control, .option, .command]
+
+    /// `true` when at least one of `⌃`, `⌥`, or `⌘` is set (Shift alone is not sufficient for letter keys).
+    public var containsPrimaryModifier: Bool {
+        !isDisjoint(with: .primaryModifiers)
+    }
+
     /// Equivalent Carbon `EventModifiers` bitmask for `RegisterEventHotKey`.
     public var carbonFlags: UInt32 {
         var flags: UInt32 = 0
@@ -221,10 +229,10 @@ public struct HotkeyBindings: Equatable, Hashable, Sendable {
 extension HotkeyBindings: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let rawMap = try container.decode([String: HotkeyShortcut].self)
+        let rawMap = try container.decode([String: LossyDecodable<HotkeyShortcut>].self)
         var parsed: [HotkeyAction: HotkeyShortcut] = [:]
-        for (key, shortcut) in rawMap {
-            if let action = HotkeyAction(rawValue: key) {
+        for (key, wrappedShortcut) in rawMap {
+            if let action = HotkeyAction(rawValue: key), let shortcut = wrappedShortcut.value {
                 parsed[action] = shortcut
             }
         }

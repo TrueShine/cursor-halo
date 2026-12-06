@@ -17,10 +17,11 @@ public enum HotkeyBackendError: Error, Equatable, Sendable {
     case osError(status: OSStatus)
 }
 
-/// Abstraction over OS-level global hotkey registration so `HotkeyManager` can use Carbon
-/// in production and deterministic mocks in unit tests.
+/// Main-actor abstraction over OS-level global hotkey registration so `HotkeyManager` can use
+/// Carbon in production and deterministic mocks in unit tests.
+@MainActor
 public protocol HotkeyBackend: AnyObject, Sendable {
-    func installEventHandler(_ onHotKeyPressed: @escaping @Sendable (UInt32) -> Void) throws
+    func installEventHandler(_ onHotKeyPressed: @escaping @MainActor (UInt32) -> Void) throws
     func removeEventHandler()
     func register(
         identifier: UInt32,
@@ -32,50 +33,64 @@ public protocol HotkeyBackend: AnyObject, Sendable {
 
 /// Carbon `RegisterEventHotKey`-based global hotkey backend.
 ///
-/// Uses Carbon's `RegisterEventHotKey` / `InstallEventHandler`, which works globally
-/// without requiring macOS Accessibility or Input Monitoring permissions.
-public final class CarbonHotkeyBackend: HotkeyBackend, @unchecked Sendable {
+/// Uses Carbon's `RegisterEventHotKey` / `InstallEventHandler` on `@MainActor` (`GetApplicationEventTarget()`),
+/// which works globally without requiring macOS Accessibility or Input Monitoring permissions.
+@MainActor
+public final class CarbonHotkeyBackend: HotkeyBackend {
     /// Four-character signature `'CHLO'` (Cursor Halo).
     public static let defaultSignature: OSType = 0x4348_4C4F
 
-    private struct State: @unchecked Sendable {
+    private struct CarbonCleanupPayload: @unchecked Sendable {
+        var hotKeyRefs: [EventHotKeyRef]
         var eventHandlerRef: EventHandlerRef?
-        var callback: (@Sendable (UInt32) -> Void)?
-        var nextHandleID: UInt64 = 1
+
+        func releaseAll() {
+            for ref in hotKeyRefs {
+                UnregisterEventHotKey(ref)
+            }
+            if let eventHandlerRef {
+                RemoveEventHandler(eventHandlerRef)
+            }
+        }
+    }
+
+    private struct Storage: @unchecked Sendable {
+        var eventHandlerRef: EventHandlerRef?
         var hotKeyRefs: [HotkeyRegistrationHandle: EventHotKeyRef] = [:]
     }
 
     private let signature: OSType
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let storage = OSAllocatedUnfairLock(initialState: Storage())
+    private var callback: (@MainActor (UInt32) -> Void)?
+    private var nextHandleID: UInt64 = 1
 
     public init(signature: OSType = CarbonHotkeyBackend.defaultSignature) {
         self.signature = signature
     }
 
     deinit {
-        let (refs, handlerRef) = state.withLockUnchecked { current -> ([EventHotKeyRef], EventHandlerRef?) in
-            let allRefs = Array(current.hotKeyRefs.values)
+        let payload = storage.withLockUnchecked { current -> CarbonCleanupPayload in
+            let refs = Array(current.hotKeyRefs.values)
             current.hotKeyRefs.removeAll()
             let handler = current.eventHandlerRef
             current.eventHandlerRef = nil
-            current.callback = nil
-            return (allRefs, handler)
+            return CarbonCleanupPayload(hotKeyRefs: refs, eventHandlerRef: handler)
         }
-        for ref in refs {
-            UnregisterEventHotKey(ref)
-        }
-        if let handlerRef {
-            RemoveEventHandler(handlerRef)
+        guard !payload.hotKeyRefs.isEmpty || payload.eventHandlerRef != nil else { return }
+        if Thread.isMainThread {
+            payload.releaseAll()
+        } else {
+            DispatchQueue.main.async {
+                payload.releaseAll()
+            }
         }
     }
 
-    public func installEventHandler(_ onHotKeyPressed: @escaping @Sendable (UInt32) -> Void) throws {
-        let needsInstall = state.withLock { current -> Bool in
-            current.callback = onHotKeyPressed
-            return current.eventHandlerRef == nil
-        }
+    public func installEventHandler(_ onHotKeyPressed: @escaping @MainActor (UInt32) -> Void) throws {
+        callback = onHotKeyPressed
 
-        guard needsInstall else { return }
+        let alreadyInstalled = storage.withLockUnchecked { $0.eventHandlerRef != nil }
+        guard !alreadyInstalled else { return }
 
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
@@ -94,20 +109,20 @@ public final class CarbonHotkeyBackend: HotkeyBackend, @unchecked Sendable {
         )
 
         guard status == noErr, let installedRef = handlerRef else {
-            state.withLock { $0.callback = nil }
+            callback = nil
             throw HotkeyBackendError.osError(status: status)
         }
 
-        state.withLockUnchecked { current in
+        storage.withLockUnchecked { current in
             current.eventHandlerRef = installedRef
         }
     }
 
     public func removeEventHandler() {
-        let handlerRef = state.withLockUnchecked { current -> EventHandlerRef? in
+        callback = nil
+        let handlerRef = storage.withLockUnchecked { current -> EventHandlerRef? in
             let ref = current.eventHandlerRef
             current.eventHandlerRef = nil
-            current.callback = nil
             return ref
         }
         if let handlerRef {
@@ -139,16 +154,16 @@ public final class CarbonHotkeyBackend: HotkeyBackend, @unchecked Sendable {
             throw HotkeyBackendError.osError(status: status)
         }
 
-        return state.withLockUnchecked { current in
-            let handle = HotkeyRegistrationHandle(rawID: current.nextHandleID)
-            current.nextHandleID += 1
+        let handle = HotkeyRegistrationHandle(rawID: nextHandleID)
+        nextHandleID += 1
+        storage.withLockUnchecked { current in
             current.hotKeyRefs[handle] = registeredRef
-            return handle
         }
+        return handle
     }
 
     public func unregister(_ handle: HotkeyRegistrationHandle) {
-        let ref = state.withLockUnchecked { current -> EventHotKeyRef? in
+        let ref = storage.withLockUnchecked { current -> EventHotKeyRef? in
             current.hotKeyRefs.removeValue(forKey: handle)
         }
         if let ref {
@@ -156,26 +171,11 @@ public final class CarbonHotkeyBackend: HotkeyBackend, @unchecked Sendable {
         }
     }
 
-    fileprivate func handleCarbonEvent(_ event: EventRef?) -> OSStatus {
-        guard let event else { return OSStatus(eventNotHandledErr) }
-
-        var hotKeyID = EventHotKeyID()
-        let status = GetEventParameter(
-            event,
-            EventParamName(kEventParamDirectObject),
-            EventParamType(typeEventHotKeyID),
-            nil,
-            MemoryLayout<EventHotKeyID>.size,
-            nil,
-            &hotKeyID
-        )
-
-        guard status == noErr, hotKeyID.signature == signature else {
+    fileprivate func handleCarbonHotKey(signature incomingSignature: OSType, identifier: UInt32) -> OSStatus {
+        guard incomingSignature == signature else {
             return OSStatus(eventNotHandledErr)
         }
-
-        let callback = state.withLock { $0.callback }
-        callback?(hotKeyID.id)
+        callback?(identifier)
         return noErr
     }
 }
@@ -185,7 +185,24 @@ private func carbonHotKeyEventCallback(
     _ event: EventRef?,
     _ userData: UnsafeMutableRawPointer?
 ) -> OSStatus {
-    guard let userData else { return OSStatus(eventNotHandledErr) }
+    guard let event, let userData else { return OSStatus(eventNotHandledErr) }
+
+    var hotKeyID = EventHotKeyID()
+    let status = GetEventParameter(
+        event,
+        EventParamName(kEventParamDirectObject),
+        EventParamType(typeEventHotKeyID),
+        nil,
+        MemoryLayout<EventHotKeyID>.size,
+        nil,
+        &hotKeyID
+    )
+    guard status == noErr else { return OSStatus(eventNotHandledErr) }
+
+    let incomingSignature = hotKeyID.signature
+    let identifier = hotKeyID.id
     let backend = Unmanaged<CarbonHotkeyBackend>.fromOpaque(userData).takeUnretainedValue()
-    return backend.handleCarbonEvent(event)
+    return MainActor.assumeIsolated {
+        backend.handleCarbonHotKey(signature: incomingSignature, identifier: identifier)
+    }
 }

@@ -42,8 +42,8 @@ targets: [
 | `ClickRippleSettings` | 클릭 물결 (좌/우 색 `#0A84FF`/`#FF9F0A`, 무지개 `isRainbow`, 최대 지름 `120`, 지속 `0.5s`, 두께 `4pt`, 투명도 `0.80`) |
 | `SpotlightSettings` | 스포트라이트 (반경 `60...600`, 어둡기 `0...0.95`, 가장자리 부드러움 `40pt`, 어둠 색 `#000000`, 페이드 `0.2s`) |
 | `TrailSettings` | 트레일 (스타일 `.line`/`.sparkleParticles`, 색 `#FF2D92`, 무지개, 굵기 `8pt`, 입자 크기 `6pt`, 수명 `0.2...2.0s`, 발생량 `60/s`, 투명도 `0.80`) |
-| `SettingsStore` | `UserDefaults` 저장/불러오기, `update(_:)`, `addObserver(_:)`, `Notification.Name.cursorHaloSettingsDidChange`, `exportJSONData` / `importJSONData` |
-| `SettingsMigrator` / `SettingsMigrationStep` | `VersionedSettingsEnvelope(schemaVersion:settings:)` 인코딩/디코딩 및 `v0 -> v1` 기본 마이그레이션 + `ClosureMigrationStep` 확장 |
+| `SettingsStore` | `UserDefaults` 저장/불러오기, 원자적·스레드 안전 `update(_:)`(클로저 내 재진입 읽기 허용), `addObserver(_:)`, `Notification.Name.cursorHaloSettingsDidChange`, `exportJSONData` / `importJSONData`, 로드 실패 시 자동 백업(`lastBackupKey`) 및 미래 버전 쓰기 보호(`isWriteBlockedForFutureVersion` / `SettingsStoreError.futureVersionProtected`) |
+| `SettingsMigrator` / `SettingsMigrationStep` | `VersionedSettingsEnvelope(schemaVersion:settings:)` 인코딩/디코딩, 관대한 `Codable` 복구(누락·손상 필드 기본값 대체), `v0 -> v1` 재귀 깊은 병합 마이그레이션 + `ClosureMigrationStep` 확장 |
 
 ### 2. 프리셋
 
@@ -53,7 +53,9 @@ targets: [
 | `EffectPreset` | `id`, `name`, `isBuiltIn`, `effects`, `associatedBundleIDs` (향후 앱별 자동 전환 대비) |
 | `store.applyPreset(_:)` / `applyPreset(id:)` | 프리셋을 현재 `settings.effects`에 적용하고 영속화 |
 | `store.saveUserPreset(name:effects:...)` | 현재 효과(또는 지정 효과)를 사용자 프리셋으로 저장 |
-| `store.overwritePreset(id:name:effects:...)` | 기존 프리셋 덮어쓰기·이름 변경 |
+| `store.overwritePreset(id:name:effects:...)` | 지정한 항목만 수정 (`effects: nil`이면 기존 효과값 보존, 이름·번들 ID만 안전하게 변경 가능) |
+| `store.overwritePresetWithCurrentEffects(id:...)` | 현재 `settings.effects`로 기존 프리셋의 효과값을 명시적으로 덮어쓰기 |
+| `store.isActivePresetModified` | 활성 프리셋 대비 현재 `effects` 변경(dirty) 여부 |
 | `store.deleteUserPreset(id:)` | 사용자 프리셋 삭제 (기본 프리셋은 `PresetError.cannotDeleteBuiltInPreset` 반환) |
 | `store.resetBuiltInPreset(_:)` | 수정된 기본 프리셋을 `docs/PLAN.md` 초기값으로 복원 |
 
@@ -69,9 +71,9 @@ targets: [
 | `.presetPresentation` | `⌃⌥2` |
 | `.presetDecorative` | `⌃⌥3` |
 
-- `HotkeyManager`: `register(_:for:)`, `unregister(_:)`, `unregisterAll()`, `registerDefaults()`, `apply(bindings:)`, `onTrigger`
-- `HotkeyError`: `.modifierRequired`, `.duplicateShortcut`, `.systemConflict`, `.registrationFailed`, `.eventHandlerInstallFailed`
-- `HotkeyBackend`: 기본 구현은 `CarbonHotkeyBackend` (`kEventHotKeyExclusive`로 타 앱/시스템 충돌 시 `eventHotKeyExistsErr`를 `.systemConflict`로 변환)
+- `@MainActor HotkeyManager`: `register(_:for:)`, `unregister(_:)`, `unregisterAll()`, `registerDefaults()`, `apply(bindings:)`(충돌 시 기존 단축키 복원), `onTrigger`
+- `HotkeyError`: `.modifierRequired`(기능키 외 키는 `⌃`/`⌥`/`⌘` 중 최소 1개 필수 — `⇧` 단독 문자키 차단), `.duplicateShortcut`, `.systemConflict`, `.registrationFailed`, `.eventHandlerInstallFailed`
+- `@MainActor HotkeyBackend`: 기본 구현은 `CarbonHotkeyBackend` (`kEventHotKeyExclusive`로 타 앱/시스템 충돌 시 `eventHotKeyExistsErr`를 `.systemConflict`로 변환)
 
 ### 4. HEX ↔ 색 변환
 
@@ -138,7 +140,7 @@ hotkeys.onTrigger = { action in
     }
 }
 
-// 저장된 단축키 일괄 등록 — 충돌이 발생한 액션만 오류 맵으로 반환
+// 저장된 단축키 일괄 등록 (@MainActor) — 충돌이 발생한 액션만 오류 맵으로 반환하며 기존 단축키는 보존
 let conflicts = hotkeys.apply(bindings: store.settings.hotkeys)
 for (action, error) in conflicts {
     print("단축키 충돌 [\(action.displayName)]: \(error.localizedDescription)")

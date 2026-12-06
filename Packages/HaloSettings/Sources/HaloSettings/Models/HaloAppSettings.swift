@@ -45,6 +45,64 @@ public struct CursorHaloSettings: Codable, Equatable, Hashable, Sendable {
         self.hotkeys = hotkeys
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case isMasterEnabled, launchAtLogin, displayTarget, effects
+        case activePresetID, presets, hotkeys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = CursorHaloSettings.default
+        self.isMasterEnabled = container.decodeLossy(
+            Bool.self,
+            forKey: .isMasterEnabled,
+            default: defaults.isMasterEnabled
+        )
+        self.launchAtLogin = container.decodeLossy(
+            Bool.self,
+            forKey: .launchAtLogin,
+            default: defaults.launchAtLogin
+        )
+        self.displayTarget = container.decodeLossy(
+            DisplayTargetMode.self,
+            forKey: .displayTarget,
+            default: defaults.displayTarget
+        )
+        self.effects = container.decodeLossy(
+            EffectSettings.self,
+            forKey: .effects,
+            default: defaults.effects
+        )
+        if container.contains(.activePresetID) {
+            self.activePresetID = (try? container.decodeIfPresent(String.self, forKey: .activePresetID)) ?? nil
+        } else {
+            self.activePresetID = defaults.activePresetID
+        }
+        if container.contains(.presets),
+           let rawPresets = try? container.decode([LossyDecodable<EffectPreset>].self, forKey: .presets) {
+            self.presets = rawPresets.compactMap(\.value)
+        } else {
+            self.presets = defaults.presets
+        }
+        self.hotkeys = container.decodeLossy(
+            HotkeyBindings.self,
+            forKey: .hotkeys,
+            default: defaults.hotkeys
+        )
+    }
+
+    /// The currently active preset if `activePresetID` matches an entry in `presets`.
+    public var activePreset: EffectPreset? {
+        guard let activePresetID else { return nil }
+        return presets.first(where: { $0.id == activePresetID })
+    }
+
+    /// `true` when an active preset is selected and `effects` differs from that preset's saved effects.
+    public var isActivePresetModified: Bool {
+        guard let activePreset else { return false }
+        return effects != activePreset.effects
+    }
+
     /// Returns a sanitized copy with all numeric effect parameters clamped to valid ranges.
     public func clamped() -> CursorHaloSettings {
         CursorHaloSettings(

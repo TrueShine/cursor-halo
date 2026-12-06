@@ -3,7 +3,8 @@ import os
 
 /// Errors thrown when registering global hotkeys via `HotkeyManager`.
 public enum HotkeyError: Error, Equatable, Sendable, LocalizedError {
-    /// Non-function keys must include at least one modifier key (`⌃`, `⌥`, `⇧`, or `⌘`).
+    /// Non-function keys must include at least one primary modifier key (`⌃`, `⌥`, or `⌘`).
+    /// Bare keys and Shift-only combinations (e.g. `⇧A`) are rejected to avoid hijacking normal typing.
     case modifierRequired(action: HotkeyAction, shortcut: HotkeyShortcut)
     /// Another Cursor Halo action is already registered with the same shortcut.
     case duplicateShortcut(
@@ -21,7 +22,7 @@ public enum HotkeyError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .modifierRequired(let action, let shortcut):
-            return "Shortcut '\(shortcut.displayString)' for \(action.displayName) requires at least one modifier key."
+            return "Shortcut '\(shortcut.displayString)' for \(action.displayName) requires at least one primary modifier (⌃, ⌥, or ⌘)."
         case .duplicateShortcut(let action, let conflictingAction, let shortcut):
             return "Shortcut '\(shortcut.displayString)' for \(action.displayName) conflicts with \(conflictingAction.displayName)."
         case .systemConflict(let action, let shortcut, let status):
@@ -34,95 +35,104 @@ public enum HotkeyError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-/// Manages global hotkey registration, unregistration, conflict detection, and action dispatch.
+/// Main-actor manager for global hotkey registration, unregistration, conflict detection, and dispatch.
 ///
 /// Backed by `CarbonHotkeyBackend` (`RegisterEventHotKey`) by default, requiring no Accessibility
 /// or Input Monitoring permissions.
-public final class HotkeyManager: @unchecked Sendable {
+@MainActor
+public final class HotkeyManager {
     private struct Registration {
         let shortcut: HotkeyShortcut
         let handle: HotkeyRegistrationHandle
     }
 
-    private struct State {
-        var registrations: [HotkeyAction: Registration] = [:]
-        var isEventHandlerInstalled: Bool = false
-        var onTrigger: (@Sendable (HotkeyAction) -> Void)?
+    private struct CleanupBox: @unchecked Sendable {
+        let backend: any HotkeyBackend
+        let handles: [HotkeyRegistrationHandle]
     }
 
     private let backend: any HotkeyBackend
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private var registrations: [HotkeyAction: Registration] = [:]
+    private var isEventHandlerInstalled: Bool = false
+    private let trackedHandles = OSAllocatedUnfairLock(initialState: [HotkeyRegistrationHandle]())
+
+    /// Handler invoked on `@MainActor` whenever a registered global hotkey is pressed.
+    public var onTrigger: (@MainActor (HotkeyAction) -> Void)?
 
     public init(backend: any HotkeyBackend = CarbonHotkeyBackend()) {
         self.backend = backend
     }
 
     deinit {
-        unregisterAll()
-        backend.removeEventHandler()
-    }
-
-    /// Handler invoked whenever a registered global hotkey is pressed.
-    public var onTrigger: (@Sendable (HotkeyAction) -> Void)? {
-        get { state.withLock { $0.onTrigger } }
-        set { state.withLock { $0.onTrigger = newValue } }
+        let handles = trackedHandles.withLock { current -> [HotkeyRegistrationHandle] in
+            let copy = current
+            current.removeAll()
+            return copy
+        }
+        let box = CleanupBox(backend: backend, handles: handles)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                for handle in box.handles {
+                    box.backend.unregister(handle)
+                }
+                box.backend.removeEventHandler()
+            }
+        } else {
+            DispatchQueue.main.async {
+                for handle in box.handles {
+                    box.backend.unregister(handle)
+                }
+                box.backend.removeEventHandler()
+            }
+        }
     }
 
     /// Currently active registered bindings.
     public var registeredBindings: HotkeyBindings {
-        state.withLock { current in
-            var map: [HotkeyAction: HotkeyShortcut] = [:]
-            for (action, registration) in current.registrations {
-                map[action] = registration.shortcut
-            }
-            return HotkeyBindings(map)
+        var map: [HotkeyAction: HotkeyShortcut] = [:]
+        for (action, registration) in registrations {
+            map[action] = registration.shortcut
         }
+        return HotkeyBindings(map)
     }
 
     /// Returns the currently registered shortcut for `action`, if any.
     public func registeredShortcut(for action: HotkeyAction) -> HotkeyShortcut? {
-        state.withLock { $0.registrations[action]?.shortcut }
+        registrations[action]?.shortcut
     }
 
     /// Registers a global shortcut for `action`.
     ///
-    /// - Validates modifier requirements for non-function keys.
+    /// - Requires at least one primary modifier (`⌃`, `⌥`, or `⌘`) for non-function keys.
     /// - Checks for duplicate assignments across other registered actions.
-    /// - If `action` was already registered with another shortcut, replaces it atomically and
-    ///   restores the previous registration if registering the new shortcut fails.
+    /// - If `action` was already registered with another shortcut, replaces it and restores
+    ///   the previous registration if registering the new shortcut fails.
     public func register(_ shortcut: HotkeyShortcut, for action: HotkeyAction) throws {
-        if shortcut.modifiers.isEmpty && !shortcut.isFunctionKey {
+        if !shortcut.isFunctionKey && !shortcut.modifiers.containsPrimaryModifier {
             throw HotkeyError.modifierRequired(action: action, shortcut: shortcut)
         }
 
-        // Check internal conflicts and inspect any existing registration for this action.
-        let existingForAction: Registration? = try state.withLock { current in
-            for (otherAction, registration) in current.registrations where otherAction != action {
-                if registration.shortcut == shortcut {
-                    throw HotkeyError.duplicateShortcut(
-                        action: action,
-                        conflictingAction: otherAction,
-                        shortcut: shortcut
-                    )
-                }
+        for (otherAction, registration) in registrations where otherAction != action {
+            if registration.shortcut == shortcut {
+                throw HotkeyError.duplicateShortcut(
+                    action: action,
+                    conflictingAction: otherAction,
+                    shortcut: shortcut
+                )
             }
-            return current.registrations[action]
         }
 
-        // No-op if the exact same shortcut is already registered for this action.
+        let existingForAction = registrations[action]
         if existingForAction?.shortcut == shortcut {
             return
         }
 
         try ensureEventHandlerInstalled()
 
-        // If replacing an existing registration for the same action, unregister it first so
-        // Carbon does not treat re-registration with the same ID as a conflict.
         if let previous = existingForAction {
             backend.unregister(previous.handle)
-            state.withLock { current in
-                _ = current.registrations.removeValue(forKey: action)
-            }
+            registrations.removeValue(forKey: action)
+            syncTrackedHandles()
         }
 
         do {
@@ -131,23 +141,20 @@ public final class HotkeyManager: @unchecked Sendable {
                 keyCode: shortcut.keyCode,
                 carbonModifiers: shortcut.modifiers.carbonFlags
             )
-            state.withLock { current in
-                current.registrations[action] = Registration(shortcut: shortcut, handle: handle)
-            }
+            registrations[action] = Registration(shortcut: shortcut, handle: handle)
+            syncTrackedHandles()
         } catch let backendError as HotkeyBackendError {
-            // Attempt to restore previous shortcut on failure.
             if let previous = existingForAction,
                let restoredHandle = try? backend.register(
                    identifier: action.carbonIdentifier,
                    keyCode: previous.shortcut.keyCode,
                    carbonModifiers: previous.shortcut.modifiers.carbonFlags
                ) {
-                state.withLock { current in
-                    current.registrations[action] = Registration(
-                        shortcut: previous.shortcut,
-                        handle: restoredHandle
-                    )
-                }
+                registrations[action] = Registration(
+                    shortcut: previous.shortcut,
+                    handle: restoredHandle
+                )
+                syncTrackedHandles()
             }
 
             switch backendError {
@@ -161,21 +168,16 @@ public final class HotkeyManager: @unchecked Sendable {
 
     /// Unregisters the global shortcut for `action`, if currently registered.
     public func unregister(_ action: HotkeyAction) {
-        let removed = state.withLock { current -> Registration? in
-            current.registrations.removeValue(forKey: action)
-        }
-        if let removed {
-            backend.unregister(removed.handle)
-        }
+        guard let removed = registrations.removeValue(forKey: action) else { return }
+        backend.unregister(removed.handle)
+        syncTrackedHandles()
     }
 
     /// Unregisters all currently registered global shortcuts.
     public func unregisterAll() {
-        let handles = state.withLock { current -> [HotkeyRegistrationHandle] in
-            let all = current.registrations.values.map(\.handle)
-            current.registrations.removeAll()
-            return all
-        }
+        let handles = registrations.values.map(\.handle)
+        registrations.removeAll()
+        syncTrackedHandles()
         for handle in handles {
             backend.unregister(handle)
         }
@@ -191,22 +193,42 @@ public final class HotkeyManager: @unchecked Sendable {
 
     /// Synchronizes registered global hotkeys with `bindings`.
     ///
-    /// Actions missing from `bindings` are unregistered. Each action in `bindings` is registered
-    /// independently so a conflict on one shortcut does not prevent other shortcuts from registering.
-    /// Returns a dictionary of per-action errors (empty when every binding succeeded).
+    /// - Actions absent from `bindings` are unregistered.
+    /// - Swapping shortcuts between two or more actions is handled without self-conflict.
+    /// - If registering a replacement shortcut fails (e.g. system conflict, duplicate, or invalid
+    ///   modifiers), the action's previous working shortcut is preserved/restored whenever possible.
+    /// - Returns a dictionary of per-action errors (empty when every binding succeeded).
     @discardableResult
     public func apply(bindings: HotkeyBindings) -> [HotkeyAction: HotkeyError] {
-        // First unregister actions that were removed or whose shortcut changed,
-        // so swapping two actions' shortcuts in a single apply() never self-conflicts.
-        let toUnregister: [HotkeyAction] = state.withLock { current in
-            current.registrations.compactMap { action, registration in
-                bindings[action] == registration.shortcut ? nil : action
-            }
-        }
-        for action in toUnregister {
+        let previousShortcuts: [HotkeyAction: HotkeyShortcut] = registrations.mapValues(\.shortcut)
+
+        // 1. Unregister explicitly removed actions.
+        for action in previousShortcuts.keys where bindings[action] == nil {
             unregister(action)
         }
 
+        // 2. Only pre-unregister actions whose old shortcut is requested as another action's
+        //    new shortcut (e.g. swapping two shortcuts), so non-swapped replacements keep their
+        //    previous shortcut intact for atomic restore on failure.
+        let requestedNewShortcuts = Set(
+            HotkeyAction.allCases.compactMap { action -> HotkeyShortcut? in
+                guard let desired = bindings[action], desired != previousShortcuts[action] else {
+                    return nil
+                }
+                return desired
+            }
+        )
+
+        var displacedPrevious: [HotkeyAction: HotkeyShortcut] = [:]
+        for (action, oldShortcut) in previousShortcuts
+        where bindings[action] != nil && bindings[action] != oldShortcut {
+            if requestedNewShortcuts.contains(oldShortcut) {
+                displacedPrevious[action] = oldShortcut
+                unregister(action)
+            }
+        }
+
+        // 3. Apply each configured binding independently.
         var errors: [HotkeyAction: HotkeyError] = [:]
         for action in HotkeyAction.allCases {
             guard let shortcut = bindings[action] else { continue }
@@ -218,12 +240,19 @@ public final class HotkeyManager: @unchecked Sendable {
                 errors[action] = .registrationFailed(action: action, shortcut: shortcut, status: -1)
             }
         }
+
+        // 4. Roll back any displaced action whose new registration failed if its old shortcut is free.
+        for (action, oldShortcut) in displacedPrevious where errors[action] != nil {
+            if registrations[action] == nil {
+                try? register(oldShortcut, for: action)
+            }
+        }
+
         return errors
     }
 
     private func ensureEventHandlerInstalled() throws {
-        let alreadyInstalled = state.withLock { $0.isEventHandlerInstalled }
-        guard !alreadyInstalled else { return }
+        guard !isEventHandlerInstalled else { return }
 
         do {
             try backend.installEventHandler { [weak self] identifier in
@@ -236,15 +265,19 @@ public final class HotkeyManager: @unchecked Sendable {
             }
         }
 
-        state.withLock { $0.isEventHandlerInstalled = true }
+        isEventHandlerInstalled = true
     }
 
     private func dispatchHotKey(identifier: UInt32) {
-        guard let action = HotkeyAction(carbonIdentifier: identifier) else { return }
-        let handler = state.withLock { current -> (@Sendable (HotkeyAction) -> Void)? in
-            guard current.registrations[action] != nil else { return nil }
-            return current.onTrigger
+        guard let action = HotkeyAction(carbonIdentifier: identifier),
+              registrations[action] != nil else {
+            return
         }
-        handler?(action)
+        onTrigger?(action)
+    }
+
+    private func syncTrackedHandles() {
+        let currentHandles = registrations.values.map(\.handle)
+        trackedHandles.withLock { $0 = currentHandles }
     }
 }

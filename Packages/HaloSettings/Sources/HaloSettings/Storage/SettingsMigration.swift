@@ -100,36 +100,32 @@ public struct LegacyV0ToV1Migration: SettingsMigrationStep {
 
         // Start from encoded v1 default settings so missing legacy keys receive valid defaults.
         let defaultData = try JSONEncoder().encode(CursorHaloSettings.default)
-        guard var mergedSettings = try JSONSerialization.jsonObject(with: defaultData) as? [String: Any] else {
+        guard let defaultObject = try JSONSerialization.jsonObject(with: defaultData) as? [String: Any] else {
             throw SettingsMigrationError.migrationFailed(from: 0, to: 1, reason: "Unable to serialize default settings.")
         }
 
-        for (key, value) in rawObject where key != "schemaVersion" {
-            if key == "effects",
-               let incomingEffects = value as? [String: Any],
-               var defaultEffects = mergedSettings["effects"] as? [String: Any] {
-                for (effectKey, effectVal) in incomingEffects {
-                    if let incomingSub = effectVal as? [String: Any],
-                       var defaultSub = defaultEffects[effectKey] as? [String: Any] {
-                        for (fieldKey, fieldVal) in incomingSub {
-                            defaultSub[fieldKey] = fieldVal
-                        }
-                        defaultEffects[effectKey] = defaultSub
-                    } else {
-                        defaultEffects[effectKey] = effectVal
-                    }
-                }
-                mergedSettings["effects"] = defaultEffects
-            } else {
-                mergedSettings[key] = value
-            }
-        }
+        var overlay = rawObject
+        overlay.removeValue(forKey: "schemaVersion")
+        let mergedSettings = Self.deepMerge(base: defaultObject, overlay: overlay)
 
         let envelope: [String: Any] = [
             "schemaVersion": 1,
             "settings": mergedSettings
         ]
         return try JSONSerialization.data(withJSONObject: envelope, options: [])
+    }
+
+    private static func deepMerge(base: [String: Any], overlay: [String: Any]) -> [String: Any] {
+        var merged = base
+        for (key, value) in overlay {
+            if let overlayDict = value as? [String: Any],
+               let baseDict = merged[key] as? [String: Any] {
+                merged[key] = deepMerge(base: baseDict, overlay: overlayDict)
+            } else {
+                merged[key] = value
+            }
+        }
+        return merged
     }
 }
 
