@@ -3,6 +3,83 @@ import XCTest
 @testable import HaloEffects
 
 final class TrailJoinTests: XCTestCase {
+    @MainActor func testRecordedArcBendsBetweenSamplesAndRendersItsEndpointOnTheSameFrame() async throws {
+        let points = [-0.675, -0.225, 0.225].map { angle in
+            CGPoint(x: 110 + 80 * sin(angle), y: 45 + 80 * cos(angle))
+        }
+        for mode in [TrailSettings(), .init(rainbow: true), .init(gradientPreset: .ocean)] {
+            let host = CALayer()
+            host.bounds = CGRect(x: 0, y: 0, width: 220, height: 200)
+            host.contentsScale = 2
+            host.speed = 0
+            let effect = TrailEffect(settings: mode, enabled: true)
+            effect.attach(to: host)
+
+            for (index, point) in points.enumerated() {
+                effect.recordLineMovement(point: point, time: Double(index) * 0.016)
+            }
+            host.timeOffset = 0.032
+            XCTAssertNil(effect.renderRecordedLine(at: 0.032))
+            let marks = try XCTUnwrap(host.sublayers?.first?.sublayers as? [CAShapeLayer])
+            XCTAssertEqual(marks.count, 2)
+            for mark in marks {
+                let fade = try XCTUnwrap(mark.animation(forKey: "lifetime") as? CABasicAnimation)
+                mark.opacity = Float(try XCTUnwrap(fade.fromValue as? Double))
+            }
+            let newest = try XCTUnwrap(marks.last)
+            XCTAssertEqual(try XCTUnwrap(newest.animation(forKey: "lifetime")).duration, 0.6, accuracy: 1e-9)
+            let endpoint = try pixel(in: host, at: points[2])
+            XCTAssertEqual(endpoint[3], 204)
+            let join = try pixel(in: host, at: points[1])
+            XCTAssertEqual(join, endpoint)
+            marks[0].isHidden = true
+            XCTAssertEqual(try pixel(in: host, at: points[1]), join)
+            // The ideal arc reaches y=125 at x=110, while the straight chord stays below y=123.
+            XCTAssertGreaterThan(try pixel(in: host, at: CGPoint(x: 110, y: 128))[3], 175)
+            XCTAssertLessThan(try pixel(in: host, at: CGPoint(x: 110, y: 120))[3], 20)
+        }
+    }
+
+    @MainActor func testTerminalArcFadesAndRestartAndReversalUseStraightMarks() async throws {
+        let points = [-0.675, -0.225, 0.225, 0.675].map { angle in
+            CGPoint(x: 110 + 80 * sin(angle), y: 45 + 80 * cos(angle))
+        }
+        let host = CALayer()
+        host.bounds = CGRect(x: 0, y: 0, width: 220, height: 200)
+        host.speed = 0
+        let effect = TrailEffect(enabled: true)
+        effect.attach(to: host)
+        let surface = try XCTUnwrap(host.sublayers?.first)
+        for (point, time) in zip(points, [0.0, 0.016, 0.020]) {
+            effect.recordLineMovement(point: point, time: time)
+        }
+        host.timeOffset = 0.020
+        let deadline = try XCTUnwrap(effect.renderRecordedLine(at: 0.020))
+        XCTAssertEqual(deadline, 0.028, accuracy: 1e-9)
+        XCTAssertEqual(surface.sublayers?.count, 1)
+        host.timeOffset = deadline
+        XCTAssertNil(effect.renderRecordedLine(at: deadline))
+        let endpoint = try XCTUnwrap(surface.sublayers?.last as? CAShapeLayer)
+        XCTAssertNotNil(endpoint.path)
+        let fade = try XCTUnwrap(endpoint.animation(forKey: "lifetime") as? CABasicAnimation)
+        XCTAssertEqual(fade.duration, 0.592, accuracy: 1e-9)
+        endpoint.opacity = Float(try XCTUnwrap(fade.fromValue as? Double))
+        XCTAssertGreaterThan(try pixel(in: host, at: points[2])[3], 195)
+
+        effect.recordLineMovement(point: points[2], time: 0.040)
+        XCTAssertNil(effect.renderRecordedLine(at: 0.040))
+        XCTAssertEqual(surface.sublayers?.count, 2)
+        for (point, time) in [(points[3], 0.046), (points[2], 0.062), (CGPoint(x: 160, y: 165), 0.078)] {
+            effect.recordLineMovement(point: point, time: time)
+            host.timeOffset = time
+            XCTAssertNil(effect.renderRecordedLine(at: time))
+            let newest = try XCTUnwrap(surface.sublayers?.last as? CAShapeLayer)
+            XCTAssertNil(newest.path)
+            newest.opacity = 0.8
+            XCTAssertEqual(try pixel(in: host, at: point)[3], 204)
+        }
+    }
+
     @MainActor func testThickTranslucentTurnsUseTheNewestMarkAtTheJoin() async throws {
         let paths: [[CGPoint]] = [
             [CGPoint(x: 20, y: 80), CGPoint(x: 120, y: 80), CGPoint(x: 170, y: 140)],

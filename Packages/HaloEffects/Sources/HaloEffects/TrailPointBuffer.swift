@@ -1,6 +1,6 @@
 import Foundation
 
-/// Keeps the latest event and emitted sample. Core Animation retains the visible marks.
+/// Keeps recent samples for the next mark. Core Animation retains the visible marks.
 struct TrailPointBuffer {
     struct Sample: Equatable {
         let point: CGPoint
@@ -10,11 +10,13 @@ struct TrailPointBuffer {
     struct Mark: Equatable {
         let start: CGPoint?
         let end: CGPoint
+        var previous: CGPoint? = nil
     }
 
     private var latestInput: Sample?
     private var latestInputTime = -Double.infinity
     private var lastEmission: Sample?
+    private var previousEmission: Sample?
     private var lastEmissionTime = -Double.infinity
 
     mutating func record(
@@ -42,7 +44,7 @@ struct TrailPointBuffer {
             }
         }
 
-        return emit(sample, at: time, lifetime: lifetime)
+        return emit(sample, at: time, interval: interval, lifetime: lifetime)
     }
 
     func lineEndpointDeadline(interval: TimeInterval, lifetime: TimeInterval) -> TimeInterval? {
@@ -52,13 +54,17 @@ struct TrailPointBuffer {
         return max(input.time, lastEmissionTime) + lineInterval(from: lastEmission.point, to: input.point, normal: interval)
     }
 
-    mutating func finishLine(at time: TimeInterval, lifetime: TimeInterval) -> (mark: Mark, time: TimeInterval)? {
+    mutating func finishLine(at time: TimeInterval, interval: TimeInterval,
+                             lifetime: TimeInterval) -> (mark: Mark, time: TimeInterval)? {
         guard let input = latestInput else { return nil }
         guard time < input.time + lifetime else {
             lastEmission = nil
+            previousEmission = nil
             return nil
         }
-        return (emit(input, at: time, lifetime: lifetime), input.time)
+        let mark = emit(input, at: time, interval: interval, lifetime: lifetime)
+        previousEmission = nil
+        return (mark, input.time)
     }
 
     private func lineInterval(from start: CGPoint, to end: CGPoint, normal: TimeInterval) -> TimeInterval {
@@ -66,10 +72,18 @@ struct TrailPointBuffer {
         hypot(end.x - start.x, end.y - start.y) >= 8 ? min(normal, 0.008) : normal
     }
 
-    private mutating func emit(_ sample: Sample, at time: TimeInterval, lifetime: TimeInterval) -> Mark {
-        let start = lastEmission.flatMap { sample.time - $0.time < lifetime ? $0.point : nil }
+    private mutating func emit(_ sample: Sample, at time: TimeInterval, interval: TimeInterval,
+                               lifetime: TimeInterval) -> Mark {
+        let start = lastEmission.flatMap { sample.time - $0.time < lifetime ? $0 : nil }
+        var previous: CGPoint?
+        // A pause breaks the curvature estimate even while the last mark is still visible.
+        if let start, let older = previousEmission,
+           max(sample.time - start.time, start.time - older.time) <= 2.5 * interval {
+            previous = older.point
+        }
+        previousEmission = start
         lastEmission = sample
         lastEmissionTime = time
-        return Mark(start: start, end: sample.point)
+        return Mark(start: start?.point, end: sample.point, previous: previous)
     }
 }

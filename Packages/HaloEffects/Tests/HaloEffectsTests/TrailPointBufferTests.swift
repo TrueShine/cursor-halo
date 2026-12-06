@@ -25,6 +25,17 @@ final class TrailPointBufferTests: XCTestCase {
         XCTAssertEqual(buffer.record(point: next, time: 6, interval: 0.125, lifetime: 1), .init(start: nil, end: next))
     }
 
+    func testOnlyNearbyEmissionsSupplyCurvatureAfterAStopOrExpiredTrail() throws {
+        var buffer = TrailPointBuffer()
+        let points = (0..<7).map { CGPoint(x: 20 * $0, y: $0 * $0) }
+        for (index, time) in [0.0, 0.016, 0.032, 0.100, 0.116, 0.800, 0.816].enumerated() {
+            let mark = try XCTUnwrap(buffer.record(point: points[index], time: time, interval: 1 / 60,
+                                                    lifetime: 0.6, sampleFastMotion: true))
+            XCTAssertEqual(mark.start, index == 0 || index == 5 ? nil : points[index - 1])
+            XCTAssertEqual(mark.previous, index == 2 ? points[0] : nil)
+        }
+    }
+
     func testFastLineSamplingKeepsNormalRateForSlowMotionAndCapsFastMotion() {
         for inputRate in [60.0, 90, 120, 125, 250, 500, 1_000] {
             var slow = TrailPointBuffer()

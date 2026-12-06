@@ -18,6 +18,7 @@ import QuartzCore
         "cornerRadius": NSNull(), "backgroundColor": NSNull(), "fillColor": NSNull(), "path": NSNull(),
         "contentsScale": NSNull(),
     ]
+    private static let maxCurveTurnTangent = tan(CGFloat.pi / 5)
 
     public var settings: TrailSettings {
         didSet {
@@ -38,7 +39,7 @@ import QuartzCore
     private var slots: [Slot] = []
     private var sequence: CGFloat = 0
     private var buffer = TrailPointBuffer()
-    private var pendingLines: [(start: CGPoint, end: CGPoint, time: TimeInterval)] = []
+    private var pendingLines: [(mark: TrailPointBuffer.Mark, time: TimeInterval)] = []
     private var baseColor = CGColor(srgbRed: 1, green: 45/255, blue: 146/255, alpha: 1)
     private var palette: TrailPalette?
     private var palettePeriod: TimeInterval = 1.5
@@ -94,7 +95,7 @@ import QuartzCore
         guard isEnabled, surface.layer.superlayer != nil, opacity > 0,
               let mark = buffer.record(point: point, time: time, interval: interval, lifetime: lifetime) else { return }
         if settings.style == .line, mark.start == nil { return }
-        drawMark(from: mark.start, to: mark.end, time: time)
+        drawMark(mark, time: time)
     }
 
     /// Capture delivered cursor positions separately from the overlay's render cadence.
@@ -106,16 +107,16 @@ import QuartzCore
     }
 
     private func enqueueLine(_ mark: TrailPointBuffer.Mark, time: TimeInterval) {
-        guard let start = mark.start else { return }
+        guard mark.start != nil else { return }
         // If rendering stalls, keep the newest segments and bound work on the next frame.
         if pendingLines.count == 4 { pendingLines.removeFirst() }
-        pendingLines.append((start, mark.end, time))
+        pendingLines.append((mark, time))
     }
 
     public func renderRecordedLine(at time: TimeInterval) -> TimeInterval? {
         var deadline = buffer.lineEndpointDeadline(interval: interval, lifetime: lifetime)
         if let due = deadline, due <= time {
-            if let endpoint = buffer.finishLine(at: time, lifetime: lifetime) {
+            if let endpoint = buffer.finishLine(at: time, interval: interval, lifetime: lifetime) {
                 enqueueLine(endpoint.mark, time: endpoint.time)
             }
             deadline = nil
@@ -123,14 +124,14 @@ import QuartzCore
         for line in pendingLines {
             let remaining = min(lifetime, line.time + lifetime - time)
             if remaining > 0 {
-                drawMark(from: line.start, to: line.end, time: line.time, remaining: remaining)
+                drawMark(line.mark, time: line.time, remaining: remaining)
             }
         }
         pendingLines.removeAll(keepingCapacity: true)
         return deadline
     }
 
-    private func drawMark(from start: CGPoint?, to end: CGPoint, time: TimeInterval, remaining: TimeInterval? = nil) {
+    private func drawMark(_ mark: TrailPointBuffer.Mark, time: TimeInterval, remaining: TimeInterval? = nil) {
         let color = palette?.color(at: time.truncatingRemainder(dividingBy: palettePeriod) / palettePeriod)
             ?? baseColor
         guard color.alpha > 0 else { return }
@@ -143,8 +144,9 @@ import QuartzCore
         let scale = surface.layer.contentsScale
         if layer.contentsScale != scale { layer.contentsScale = scale }
         let isLine = settings.style == .line
-        if isLine, let start {
-            let line = drawLine(on: layer, from: start, to: end, color: color)
+        let end = mark.end
+        if isLine, let start = mark.start {
+            let line = drawLine(on: layer, from: start, to: end, previous: mark.previous, color: color)
             trimOlderLines(overlapping: line, excluding: index, at: now, expiresAt: expiresAt)
             slots[index].line = line
         } else {
@@ -192,16 +194,38 @@ import QuartzCore
         drift.duration = lifetime
     }
 
-    private func drawLine(on layer: CAShapeLayer, from start: CGPoint, to end: CGPoint, color: CGColor) -> Line {
+    private func drawLine(on layer: CAShapeLayer, from start: CGPoint, to end: CGPoint,
+                          previous: CGPoint?, color: CGColor) -> Line {
         let dx = end.x - start.x
         let dy = end.y - start.y
+        let length = hypot(dx, dy)
+        let center = CGPoint(x: start.x / 2 + end.x / 2, y: start.y / 2 + end.y / 2)
+        // Neighboring displays can have different sample history. Use the shared chord at their edges.
+        let interior = surface.layer.bounds.insetBy(dx: width, dy: width)
+        if let previous, interior.contains(start), interior.contains(end),
+           let control = curveControl(previous: previous, start: start, end: end, center: center,
+                                      direction: CGVector(dx: dx / length, dy: dy / length), length: length) {
+            let centerline = CGMutablePath()
+            centerline.move(to: start)
+            centerline.addQuadCurve(to: end, control: control)
+            let path = centerline.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            let bounds = path.boundingBoxOfPath
+            var fromSurface = CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY)
+            layer.setAffineTransform(.identity)
+            layer.bounds = CGRect(origin: .zero, size: bounds.size)
+            layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            layer.cornerRadius = 0
+            layer.backgroundColor = nil
+            layer.fillColor = color
+            layer.path = path.copy(using: &fromSurface)
+            return Line(fromSurface: fromSurface, path: path, bounds: bounds)
+        }
         if layer.path != nil {
             layer.path = nil
             layer.fillColor = nil
         }
         // A rotated capsule has the same round caps as a stroked segment.
-        let bounds = CGRect(x: 0, y: 0, width: hypot(dx, dy) + width, height: width)
-        let center = CGPoint(x: start.x / 2 + end.x / 2, y: start.y / 2 + end.y / 2)
+        let bounds = CGRect(x: 0, y: 0, width: length + width, height: width)
         layer.bounds = bounds
         layer.position = center
         if layer.cornerRadius != width / 2 { layer.cornerRadius = width / 2 }
@@ -219,6 +243,25 @@ import QuartzCore
         return Line(fromSurface: toSurface.inverted(), path: path, bounds: path.boundingBoxOfPath)
     }
 
+    private func curveControl(previous: CGPoint, start: CGPoint, end: CGPoint, center: CGPoint,
+                              direction: CGVector, length: CGFloat) -> CGPoint? {
+        let dx = start.x - previous.x
+        let dy = start.y - previous.y
+        let priorLength = hypot(dx, dy)
+        let cross = dx / priorLength * direction.dy - dy / priorLength * direction.dx
+        let dot = dx / priorLength * direction.dx + dy / priorLength * direction.dy
+        // Keep sharp turns, including retraced segments, on their original chords.
+        guard dot * Self.maxCurveTurnTangent > abs(cross) else { return nil }
+
+        // The circle through the three samples estimates the bend without waiting for a future sample.
+        let sine = cross * (length / hypot(end.x - previous.x, end.y - previous.y))
+        let offset = length / 2 * sine / sqrt(1 - sine * sine)
+        // Skip subpixel bends. Bound the centerline's sideways movement to a quarter of the width.
+        guard abs(offset) >= 0.25, width / 2 >= 0.25 else { return nil }
+        let bend = min(width / 2, max(-width / 2, offset))
+        return CGPoint(x: center.x + direction.dy * bend, y: center.y - direction.dx * bend)
+    }
+
     private func trimOlderLines(overlapping line: Line, excluding newest: Int, at time: TimeInterval,
                                 expiresAt: TimeInterval) {
         for index in slots.indices where index != newest {
@@ -232,7 +275,7 @@ import QuartzCore
                 layer.fillColor = color
                 layer.backgroundColor = nil
             }
-            // The newer capsule owns the overlapping pixels. Drawing both would compound their alpha.
+            // The newer mark owns the overlapping pixels. Drawing both would compound their alpha.
             var fromSurface = older.fromSurface
             layer.path = remainder.copy(using: &fromSurface)
             older.path = remainder
@@ -293,6 +336,7 @@ import QuartzCore
         for index in slots.indices {
             slots[index].reusableAt = -.infinity
             slots[index].line = nil
+            slots[index].layer.path = nil
             slots[index].layer.removeAllAnimations()
             slots[index].layer.removeFromSuperlayer()
         }
