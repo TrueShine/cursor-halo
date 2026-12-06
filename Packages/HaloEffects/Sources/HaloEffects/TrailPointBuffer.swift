@@ -11,9 +11,11 @@ struct TrailPointBuffer {
         let start: CGPoint?
         let end: CGPoint
         var previous: CGPoint? = nil
+        var intermediate: CGPoint? = nil
     }
 
     private var latestInput: Sample?
+    private var precedingInput: Sample?
     private var latestInputTime = -Double.infinity
     private var lastEmission: Sample?
     private var previousEmission: Sample?
@@ -28,6 +30,7 @@ struct TrailPointBuffer {
         latestInputTime = time
         guard latestInput?.point != point else { return nil }
         let sample = Sample(point: point, time: time)
+        precedingInput = latestInput
         latestInput = sample
 
         if let lastEmission {
@@ -76,14 +79,18 @@ struct TrailPointBuffer {
                                lifetime: TimeInterval) -> Mark {
         let start = lastEmission.flatMap { sample.time - $0.time < lifetime ? $0 : nil }
         var previous: CGPoint?
+        var intermediate: CGPoint?
         // A pause breaks the curvature estimate even while the last mark is still visible.
         if let start, let older = previousEmission,
            max(sample.time - start.time, start.time - older.time) <= 2.5 * interval {
             previous = older.point
+            if let input = precedingInput, input.time >= start.time, input != start {
+                intermediate = input.point
+            }
         }
         previousEmission = start
         lastEmission = sample
         lastEmissionTime = time
-        return Mark(start: start?.point, end: sample.point, previous: previous)
+        return Mark(start: start?.point, end: sample.point, previous: previous, intermediate: intermediate)
     }
 }

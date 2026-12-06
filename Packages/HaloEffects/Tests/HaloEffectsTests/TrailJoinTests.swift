@@ -15,8 +15,9 @@ final class TrailJoinTests: XCTestCase {
             let effect = TrailEffect(settings: mode, enabled: true)
             effect.attach(to: host)
 
-            for (index, point) in points.enumerated() {
-                effect.recordLineMovement(point: point, time: Double(index) * 0.016)
+            for (time, point) in [(0.0, points[0]), (0.016, points[1]), (0.020, CGPoint(x: 110, y: 125)),
+                                  (0.032, points[2])] {
+                effect.recordLineMovement(point: point, time: time)
             }
             host.timeOffset = 0.032
             XCTAssertNil(effect.renderRecordedLine(at: 0.032))
@@ -37,6 +38,48 @@ final class TrailJoinTests: XCTestCase {
             // The ideal arc reaches y=125 at x=110, while the straight chord stays below y=123.
             XCTAssertGreaterThan(try pixel(in: host, at: CGPoint(x: 110, y: 128))[3], 175)
             XCTAssertLessThan(try pixel(in: host, at: CGPoint(x: 110, y: 120))[3], 20)
+        }
+    }
+
+    @MainActor func testIntermediateStraightInputPreventsABowAfterATurnAndOnRetracing() async throws {
+        for width in [8.0, 40.0] {
+            let host = CALayer()
+            host.bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+            host.contentsScale = 2
+            host.speed = 0
+            let effect = TrailEffect(settings: .init(lineWidth: width), enabled: true)
+            effect.attach(to: host)
+
+            let start = CGPoint(x: 100, y: 120)
+            let end = CGPoint(x: 220, y: 120)
+            effect.recordLineMovement(point: CGPoint(x: 32, y: 160), time: 0)
+            effect.recordLineMovement(point: start, time: 0.010)
+            for index in 1...7 {
+                effect.recordLineMovement(point: CGPoint(x: 100 + 15 * index, y: 120), time: 0.010 + Double(index) / 1_000)
+            }
+            effect.recordLineMovement(point: end, time: 0.019)
+
+            let surface = try XCTUnwrap(host.sublayers?.first)
+            for retracing in [false, true] {
+                let (frame, sampleTime, point) = retracing ? (0.128, 0.028, start) : (0.019, 0.019, end)
+                if retracing {
+                    effect.recordLineMovement(point: point, time: sampleTime)
+                }
+                host.timeOffset = sampleTime
+                XCTAssertNil(effect.renderRecordedLine(at: sampleTime))
+                let marks = try XCTUnwrap(surface.sublayers as? [CAShapeLayer])
+                XCTAssertEqual(marks.count, retracing ? 3 : 2)
+                for mark in marks {
+                    let fade = try XCTUnwrap(mark.animation(forKey: "lifetime") as? CABasicAnimation)
+                    let initial = try XCTUnwrap(fade.fromValue as? Double)
+                    mark.opacity = Float(initial * max(0, 1 - (frame - fade.beginTime) / fade.duration))
+                }
+                let outside = CGPoint(x: 160, y: 119.5 - width * 0.625)
+                let inside = CGPoint(x: 160, y: retracing ? 120 : 120 + width / 2 - 1.5)
+                XCTAssertEqual(try pixel(in: host, at: outside)[3], 0)
+                XCTAssertGreaterThan(try pixel(in: host, at: inside)[3], 160)
+                XCTAssertGreaterThan(try pixel(in: host, at: point)[3], 160)
+            }
         }
     }
 

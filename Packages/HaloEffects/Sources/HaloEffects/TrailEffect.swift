@@ -146,7 +146,7 @@ import QuartzCore
         let isLine = settings.style == .line
         let end = mark.end
         if isLine, let start = mark.start {
-            let line = drawLine(on: layer, from: start, to: end, previous: mark.previous, color: color)
+            let line = drawLine(on: layer, mark: mark, from: start, color: color)
             trimOlderLines(overlapping: line, excluding: index, at: now, expiresAt: expiresAt)
             slots[index].line = line
         } else {
@@ -194,17 +194,19 @@ import QuartzCore
         drift.duration = lifetime
     }
 
-    private func drawLine(on layer: CAShapeLayer, from start: CGPoint, to end: CGPoint,
-                          previous: CGPoint?, color: CGColor) -> Line {
+    private func drawLine(on layer: CAShapeLayer, mark: TrailPointBuffer.Mark, from start: CGPoint,
+                          color: CGColor) -> Line {
+        let end = mark.end
         let dx = end.x - start.x
         let dy = end.y - start.y
         let length = hypot(dx, dy)
         let center = CGPoint(x: start.x / 2 + end.x / 2, y: start.y / 2 + end.y / 2)
         // Neighboring displays can have different sample history. Use the shared chord at their edges.
         let interior = surface.layer.bounds.insetBy(dx: width, dy: width)
-        if let previous, interior.contains(start), interior.contains(end),
+        if let previous = mark.previous, interior.contains(start), interior.contains(end),
            let control = curveControl(previous: previous, start: start, end: end, center: center,
-                                      direction: CGVector(dx: dx / length, dy: dy / length), length: length) {
+                                      direction: CGVector(dx: dx / length, dy: dy / length), length: length,
+                                      intermediate: mark.intermediate) {
             let centerline = CGMutablePath()
             centerline.move(to: start)
             centerline.addQuadCurve(to: end, control: control)
@@ -244,7 +246,7 @@ import QuartzCore
     }
 
     private func curveControl(previous: CGPoint, start: CGPoint, end: CGPoint, center: CGPoint,
-                              direction: CGVector, length: CGFloat) -> CGPoint? {
+                              direction: CGVector, length: CGFloat, intermediate: CGPoint?) -> CGPoint? {
         let dx = start.x - previous.x
         let dy = start.y - previous.y
         let priorLength = hypot(dx, dy)
@@ -255,7 +257,17 @@ import QuartzCore
 
         // The circle through the three samples estimates the bend without waiting for a future sample.
         let sine = cross * (length / hypot(end.x - previous.x, end.y - previous.y))
-        let offset = length / 2 * sine / sqrt(1 - sine * sine)
+        var offset = length / 2 * sine / sqrt(1 - sine * sine)
+        if let intermediate {
+            let dx = intermediate.x - start.x
+            let dy = intermediate.y - start.y
+            let fraction = (dx * direction.dx + dy * direction.dy) / length
+            let displacement = dx * direction.dy - dy * direction.dx
+            // A sample between the endpoints can confirm or limit the inferred bend.
+            guard fraction > 0, fraction < 1, displacement * offset > 0 else { return nil }
+            let observedOffset = displacement / (2 * fraction * (1 - fraction))
+            if abs(observedOffset) < abs(offset) { offset = observedOffset }
+        }
         // Skip subpixel bends. Bound the centerline's sideways movement to a quarter of the width.
         guard abs(offset) >= 0.25, width / 2 >= 0.25 else { return nil }
         let bend = min(width / 2, max(-width / 2, offset))
