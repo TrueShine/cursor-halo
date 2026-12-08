@@ -5,13 +5,28 @@ import UniformTypeIdentifiers
 
 struct GeneralPane: View {
     let model: SettingsModel
+    let loginItem: LoginItemSettings?
     @State private var screens = DisplayChoice.connectedScreens
 
     var body: some View {
         Form {
             Section("동작") {
                 Toggle("전체 효과 켜기", isOn: model.binding(\.isMasterEnabled))
-                Toggle("로그인 시 실행", isOn: model.binding(\.launchAtLogin))
+                if let loginItem {
+                    Toggle("로그인 시 실행", isOn: Binding(
+                        get: { loginItem.isRegistered },
+                        set: loginItem.setEnabled
+                    ))
+                    .disabled(!loginItem.canChange)
+                    Text(loginItem.statusMessage)
+                        .foregroundStyle(.secondary)
+                    if let failure = loginItem.failure {
+                        Label(failure, systemImage: "exclamationmark.triangle")
+                    }
+                    if loginItem.status == .requiresApproval || loginItem.failure != nil {
+                        Button("시스템 설정에서 로그인 항목 열기", action: loginItem.openSystemSettings)
+                    }
+                }
             }
             .disabled(model.isWriteProtected)
 

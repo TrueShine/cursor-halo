@@ -15,9 +15,11 @@ import HaloSettingsUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = SettingsStore()
     let hotkeys = HotkeyManager()
-    private lazy var settingsWindow = SettingsWindowController(store: store, hotkeys: hotkeys)
+    private let loginItem = LoginItemSettings()
+    private lazy var settingsWindow = SettingsWindowController(store: store, hotkeys: hotkeys, loginItem: loginItem)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        loginItem.migrateLegacyPreference(from: store)
         // 기존 앱의 hotkeys.onTrigger와 설정 변경 구독을 여기서 연결합니다.
         hotkeys.apply(bindings: store.settings.hotkeys)
     }
@@ -28,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 ```
 
-메뉴바의 설정 메뉴 항목을 `showSettings(_:)`에 연결합니다. 앱은 동일한 `SettingsStore`를 구독해 효과, 대상 모니터, 로그인 시 실행 설정을 적용합니다. 앱 시작 후 창은 바뀐 단축키를 전달받은 `HotkeyManager`에 적용합니다. 다른 앱 코드에서도 단축키를 동기화한다면 저장된 단축키 매핑이 실제로 바뀔 때 적용하세요.
+메뉴바의 설정 메뉴 항목을 `showSettings(_:)`에 연결합니다. 앱은 동일한 `SettingsStore`를 구독해 효과와 대상 모니터를 적용합니다. 로그인 시 실행 상태는 macOS 로그인 항목에서 읽습니다. 앱 시작 후 창은 바뀐 단축키를 전달받은 `HotkeyManager`에 적용합니다. 다른 앱 코드에서도 단축키를 동기화한다면 저장된 단축키 매핑이 실제로 바뀔 때 적용하세요.
 
 ## 설정 창
 

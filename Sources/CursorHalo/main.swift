@@ -38,10 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var monitors: [Any] = []
     var hotkeyErrors: [HotkeyAction: HotkeyError] = [:]
     private var lastRequestedHotkeys: HotkeyBindings?
+    private lazy var loginItem = LoginItemSettings()
     lazy var settingsWindow = SettingsWindowController(
         store: store,
         hotkeys: hotkeys,
-        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+        loginItem: loginItem
     )
     var shownTarget: DisplayTargetMode?
     /// 화면 갱신은 표시 프레임 간격에 한 번 한다. 간격 안의 선형 트레일 샘플은 따로 보관한다.
@@ -53,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var moveFlush: (deadline: TimeInterval, item: DispatchWorkItem)?
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        loginItem.migrateLegacyPreference(from: store)
         statusItem.button?.image = NSImage(systemSymbolName: "circle.circle", accessibilityDescription: "Cursor Halo")
         let menu = NSMenu()
         menu.autoenablesItems = false

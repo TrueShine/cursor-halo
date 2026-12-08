@@ -9,6 +9,7 @@ struct SettingsView: View {
 
     let model: SettingsModel
     let appVersion: String?
+    var loginItem: LoginItemSettings? = nil
     @State var selectedTab: Tab = .general
     @State private var confirmsReset = false
 
@@ -33,7 +34,7 @@ struct SettingsView: View {
                 .padding(12)
             }
             TabView(selection: $selectedTab) {
-                GeneralPane(model: model)
+                GeneralPane(model: model, loginItem: loginItem)
                     .tabItem { Label("일반", systemImage: "gearshape") }
                     .tag(Tab.general)
                 effects.highlight

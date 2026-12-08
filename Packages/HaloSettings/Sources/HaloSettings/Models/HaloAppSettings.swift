@@ -12,7 +12,7 @@ public enum DisplayTargetMode: Codable, Equatable, Hashable, Sendable {
 public struct CursorHaloSettings: Codable, Equatable, Hashable, Sendable {
     /// Global master toggle for all cursor effects.
     public var isMasterEnabled: Bool
-    /// Whether Cursor Halo should launch automatically at login (default: `false`).
+    /// Legacy preference used for the one-time migration to macOS Login Items.
     public var launchAtLogin: Bool
     /// Which connected displays should host effect overlays.
     public var displayTarget: DisplayTargetMode
