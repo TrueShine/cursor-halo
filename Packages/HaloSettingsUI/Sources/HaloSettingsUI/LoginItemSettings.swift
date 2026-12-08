@@ -65,7 +65,7 @@ public final class LoginItemSettings {
     var statusMessage: String {
         switch status {
         case .enabled: "macOS에 등록되어 로그인 시 실행됩니다."
-        case .requiresApproval: "승인이 필요합니다. 시스템 설정에서 허용할 때까지 로그인 시 실행되지 않습니다."
+        case .requiresApproval: "시스템 설정에서 허용할 때까지 로그인 시 실행되지 않습니다."
         case .notRegistered: "macOS에 등록되어 있지 않습니다."
         case .notFound: "macOS에서 로그인 항목을 찾을 수 없습니다."
         case nil: "CursorHalo.app을 응용 프로그램 폴더로 옮긴 뒤 다시 여세요."

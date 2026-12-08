@@ -12,7 +12,7 @@ public enum DisplayTargetMode: Codable, Equatable, Hashable, Sendable {
 public struct CursorHaloSettings: Codable, Equatable, Hashable, Sendable {
     /// Global master toggle for all cursor effects.
     public var isMasterEnabled: Bool
-    /// Legacy preference used for the one-time migration to macOS Login Items.
+    /// Legacy local preference used for the one-time migration to macOS Login Items.
     public var launchAtLogin: Bool
     /// Which connected displays should host effect overlays.
     public var displayTarget: DisplayTargetMode
@@ -48,6 +48,21 @@ public struct CursorHaloSettings: Codable, Equatable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case isMasterEnabled, launchAtLogin, displayTarget, effects
         case activePresetID, presets, hotkeys
+    }
+
+    static let omitLegacyLoginPreference = CodingUserInfoKey(rawValue: "omitLegacyLoginPreference")!
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(isMasterEnabled, forKey: .isMasterEnabled)
+        if encoder.userInfo[Self.omitLegacyLoginPreference] == nil {
+            try container.encode(launchAtLogin, forKey: .launchAtLogin)
+        }
+        try container.encode(displayTarget, forKey: .displayTarget)
+        try container.encode(effects, forKey: .effects)
+        try container.encodeIfPresent(activePresetID, forKey: .activePresetID)
+        try container.encode(presets, forKey: .presets)
+        try container.encode(hotkeys, forKey: .hotkeys)
     }
 
     public init(from decoder: Decoder) throws {

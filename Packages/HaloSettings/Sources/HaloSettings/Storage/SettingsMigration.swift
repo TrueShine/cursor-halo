@@ -148,7 +148,16 @@ public struct SettingsMigrator: Sendable {
 
     /// Encodes settings inside a versioned envelope at `targetVersion`.
     public func encode(_ settings: CursorHaloSettings, prettyPrinted: Bool = false) throws -> Data {
+        try encode(settings, prettyPrinted: prettyPrinted, forExport: false)
+    }
+
+    func encodeForExport(_ settings: CursorHaloSettings, prettyPrinted: Bool) throws -> Data {
+        try encode(settings, prettyPrinted: prettyPrinted, forExport: true)
+    }
+
+    private func encode(_ settings: CursorHaloSettings, prettyPrinted: Bool, forExport: Bool) throws -> Data {
         let encoder = JSONEncoder()
+        if forExport { encoder.userInfo[CursorHaloSettings.omitLegacyLoginPreference] = true }
         var formatting: JSONEncoder.OutputFormatting = [.sortedKeys]
         if prettyPrinted {
             formatting.insert(.prettyPrinted)

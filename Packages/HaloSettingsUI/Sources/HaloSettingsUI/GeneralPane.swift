@@ -13,11 +13,15 @@ struct GeneralPane: View {
             Section("동작") {
                 Toggle("전체 효과 켜기", isOn: model.binding(\.isMasterEnabled))
                 if let loginItem {
-                    Toggle("로그인 시 실행", isOn: Binding(
-                        get: { loginItem.isRegistered },
-                        set: { loginItem.setEnabled($0) }
-                    ))
-                    .disabled(!loginItem.canChange)
+                    if loginItem.status == .requiresApproval {
+                        LabeledContent("로그인 시 실행", value: "승인 필요")
+                    } else {
+                        Toggle("로그인 시 실행", isOn: Binding(
+                            get: { loginItem.isRegistered },
+                            set: { loginItem.setEnabled($0) }
+                        ))
+                        .disabled(!loginItem.canChange)
+                    }
                     Text(loginItem.statusMessage)
                         .foregroundStyle(.secondary)
                     if let failure = loginItem.failure {
@@ -25,6 +29,9 @@ struct GeneralPane: View {
                     }
                     if loginItem.status == .requiresApproval || loginItem.failure != nil {
                         Button("시스템 설정에서 로그인 항목 열기") { loginItem.openSystemSettings() }
+                    }
+                    if loginItem.status == .requiresApproval {
+                        Button("로그인 항목 등록 취소") { loginItem.setEnabled(false) }
                     }
                 }
             }
