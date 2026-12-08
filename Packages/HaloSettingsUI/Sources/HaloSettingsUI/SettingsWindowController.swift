@@ -7,14 +7,22 @@ import SwiftUI
 public final class SettingsWindowController: NSObject, NSWindowDelegate {
     let model: SettingsModel
     private let appVersion: String?
+    private let loginItem: LoginItemSettings?
     private var window: NSWindow?
 
-    public init(store: SettingsStore, hotkeys: HotkeyManager, appVersion: String? = nil) {
+    public init(
+        store: SettingsStore,
+        hotkeys: HotkeyManager,
+        appVersion: String? = nil,
+        loginItem: LoginItemSettings? = nil
+    ) {
         model = SettingsModel(store: store, hotkeys: hotkeys)
         self.appVersion = appVersion
+        self.loginItem = loginItem
     }
 
     public func show() {
+        loginItem?.refresh()
         let window = window ?? makeWindow()
         self.window = window
 
@@ -26,7 +34,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func makeWindow(selectedTab: SettingsView.Tab = .general) -> NSWindow {
         let hosting = NSHostingController(rootView: SettingsView(
-            model: model, appVersion: appVersion, selectedTab: selectedTab
+            model: model, appVersion: appVersion, loginItem: loginItem, selectedTab: selectedTab
         ))
         let window = NSWindow(contentViewController: hosting)
         window.title = "Cursor Halo 설정"
@@ -41,5 +49,9 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         model.discardEffectEdits()
+    }
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        loginItem?.refresh()
     }
 }

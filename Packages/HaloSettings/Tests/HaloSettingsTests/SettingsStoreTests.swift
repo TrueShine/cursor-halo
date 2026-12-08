@@ -73,7 +73,7 @@ struct SettingsStoreTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let outer = SettingsStore(userDefaults: defaults, storageKey: "outer")
         let inner = SettingsStore(userDefaults: defaults, storageKey: "inner")
-        let expected = try inner.exportJSONData(prettyPrinted: false)
+        let expected = try SettingsMigrator().encode(inner.settings)
         var callbackCount = 0
         let observer = DefaultsObserver {
             callbackCount += 1
@@ -86,7 +86,7 @@ struct SettingsStoreTests {
         try outer.save()
 
         #expect(callbackCount == 1)
-        let outerData = try outer.exportJSONData(prettyPrinted: false)
+        let outerData = try SettingsMigrator().encode(outer.settings)
         #expect(defaults.data(forKey: "outer") == outerData)
     }
 
@@ -121,8 +121,8 @@ struct SettingsStoreTests {
         // Drain the writer before removing either domain, including when the callback timed out.
         try #require(writer.wait(timeout: .now() + .seconds(2)) == .success)
         #expect(callbackCount == 1)
-        let outerData = try outer.exportJSONData(prettyPrinted: false)
-        let innerData = try inner.exportJSONData(prettyPrinted: false)
+        let outerData = try SettingsMigrator().encode(outer.settings)
+        let innerData = try SettingsMigrator().encode(inner.settings)
         #expect(outerDefaults.data(forKey: outerKey) == outerData)
         #expect(innerDefaults.data(forKey: innerKey) == innerData)
     }
@@ -290,7 +290,8 @@ struct SettingsStoreTests {
     func reloadPublishesSettingsOnlyOnSuccess(_ scenario: ReloadScenario) throws {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let newer = SettingsStore(userDefaults: defaults, migrator: .init(targetVersion: 999))
+        let newerMigrator = SettingsMigrator(targetVersion: 999)
+        let newer = SettingsStore(userDefaults: defaults, migrator: newerMigrator)
         let edit = OSAllocatedUnfairLock<(@Sendable () throws -> Void)?>(initialState: nil)
         let migration = ClosureMigrationStep(fromVersion: 0, toVersion: 1) { data in
             let editSettings = edit.withLock { $0 }
@@ -360,7 +361,7 @@ struct SettingsStoreTests {
         #expect(notifications.withLock { $0 } == expectedNotifications.map(Optional.some))
         #expect(store.lastLoadError as? SettingsMigrationError == error)
         #expect(store.isWriteBlockedForFutureVersion)
-        let future = try newer.exportJSONData(prettyPrinted: false)
+        let future = try newerMigrator.encode(newer.settings)
         #expect(defaults.data(forKey: key) == future)
         let backupKey = try #require(store.lastBackupKey)
         #expect(defaults.data(forKey: backupKey) == future)

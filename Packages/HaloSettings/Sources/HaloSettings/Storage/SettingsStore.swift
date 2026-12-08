@@ -653,30 +653,32 @@ public final class SettingsStore: @unchecked Sendable {
 
     // MARK: - JSON Import / Export
 
-    /// Exports current settings as a versioned JSON payload.
+    /// Exports portable settings as a versioned JSON payload.
     public func exportJSONData(prettyPrinted: Bool = true) throws -> Data {
         let snapshot = state.withLock { $0.settings }
-        return try migrator.encode(snapshot, prettyPrinted: prettyPrinted)
+        return try migrator.encodeForExport(snapshot, prettyPrinted: prettyPrinted)
     }
 
-    /// Imports settings from JSON data (running any required schema migrations), persists, and notifies observers.
+    /// Imports portable settings from JSON while preserving the local login migration preference.
     @discardableResult
     public func importJSONData(_ data: Data) throws -> CursorHaloSettings {
         let result = try migrator.decodeAndMigrate(data)
         let normalized = Self.normalize(result.settings)
-        let encoded = try migrator.encode(normalized, prettyPrinted: false)
-        let (generation, observers) = state.withLock {
-            current -> (UInt64, [@Sendable (CursorHaloSettings) -> Void]) in
-            current.settings = normalized
+        let (updated, encoded, generation, observers) = try state.withLock { current in
+            // Only a preference already saved on this Mac can drive the login item migration.
+            var updated = normalized
+            updated.launchAtLogin = current.settings.launchAtLogin
+            let encoded = try migrator.encode(updated)
+            current.settings = updated
             current.lastLoadError = nil
             current.futureVersionGuard = nil
             current.generation += 1
             current.effectsReplacementRevision = current.generation
-            return (current.generation, Array(current.observers.values))
+            return (updated, encoded, current.generation, Array(current.observers.values))
         }
         persistEncoded(encoded, generation: generation)
-        notify(normalized, generation: generation, observers: observers)
-        return normalized
+        notify(updated, generation: generation, observers: observers)
+        return updated
     }
 
     // MARK: - Private Helpers
